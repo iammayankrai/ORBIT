@@ -6,7 +6,16 @@
 
 ![Orbit landing page](docs/screenshots/hero.png)
 
-## What it does
+## The site
+
+The landing page presents Orbit as a full-service studio, with the analytics product below as its working centrepiece:
+
+- **Services** — eleven services (AI agents, process automation, chatbots, voice agents, WhatsApp automation, n8n, websites, SaaS, CRM tools, data & Power BI, support) on an interactive orbit selector. Content lives in `frontend/src/config/services.js`.
+- **Live demos** — six interactive simulations that run entirely in the browser on made-up data: a support chatbot, a WhatsApp flow, a voice-agent call, a lead-routing workflow, an AI-agent trace and a CRM pipeline. Their logic is in `frontend/src/lib/lab.js` (plain, tested functions); the screens are in `frontend/src/components/lab/`. They are labelled as simulations on the page.
+- **Dashboards** — the six fully working dashboards and the upload described below.
+- **Start a project** — a brief builder that opens the visitor's email app, addressed and filled in. Nothing is sent or stored by the site; the address is `FOUNDER.email` in `frontend/src/config/brand.js`.
+
+## What the analytics workspace does
 
 1. **Upload or open a demo** — drag in a `.xlsx` / `.xls` / `.csv`, or open one of six live demos (Sales, Inventory, Procurement, Finance, HR, Manufacturing). Every demo dataset is **entirely synthetic** — see `backend/scripts/`.
 2. **Analyse** — the backend reads the whole file (finding the right sheet, header row, delimiter and encoding), **cleans it** with a logged, switchable set of safe repairs, detects the date column, the numeric measures (and whether each is a total, an average or a point-in-time snapshot) and the categories, scores data quality, and **validates every KPI**.
@@ -190,6 +199,7 @@ backend/
 cd frontend
 npm install
 npm run dev          # http://localhost:5173
+npm test             # Vitest: the analytics engine, the demo logic, and the landing page clicked through in jsdom
 ```
 
 ### Backend

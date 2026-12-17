@@ -186,7 +186,7 @@ function Dashboard({ analysis, cube, source, label, demoId, onFile, onDemo, onFo
   useEffect(() => {
     document.title = `${label} — Orbit`
     return () => {
-      document.title = 'Orbit — Turn Your Data Into Decisions'
+      document.title = 'Orbit — AI Agents, Automation, Websites & Data'
     }
   }, [label])
 

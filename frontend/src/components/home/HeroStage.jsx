@@ -1,11 +1,13 @@
 import { motion, useTransform } from 'framer-motion'
 import { DashboardPreview } from './art.jsx'
+import { ChatPreview, FlowPreview } from './serviceArt.jsx'
 import { usePrefersReducedMotion } from '../../motion/hooks.js'
 import { EASE_OUT, SPRING_POP } from '../../motion/tokens.js'
 
-// The hero's floating dashboards. On entry the side cards start stacked behind
-// the centre one and fan out to either side (the "deal"), then the little
-// labels pop in. Afterwards each layer drifts a different amount with the
+// The hero's floating windows: a dashboard in the middle with a chat and a
+// workflow either side - the three kinds of thing Orbit builds. On entry the
+// side cards start stacked behind the centre one and fan out (the "deal"),
+// then the little labels pop in. Afterwards each layer drifts a different amount with the
 // pointer - nearer layers move more - which is what gives it depth.
 //
 //   outer  : entrance (deal)
@@ -52,7 +54,7 @@ export default function HeroStage({ ready, pointer }) {
       <motion.div className="absolute left-[2%] top-10 hidden w-[44%] sm:block" {...card({ opacity: 0, x: '58%', y: -36, rotate: 0, scale: 0.88 }, { opacity: 0.92, x: 0, y: 0, rotate: -6, scale: 1, transition: { duration: 1.25, ease: EASE_OUT, delay: 1.05 } })}>
         <motion.div style={{ x: sx, y: sy }}>
           <div className="animate-float" style={{ animationDelay: '-2s' }}>
-            <DashboardPreview variant="b" play={ready} delay={1.6} />
+            <ChatPreview />
           </div>
         </motion.div>
       </motion.div>
@@ -61,7 +63,7 @@ export default function HeroStage({ ready, pointer }) {
       <motion.div className="absolute right-[2%] top-14 hidden w-[44%] sm:block" {...card({ opacity: 0, x: '-58%', y: -50, rotate: 0, scale: 0.88 }, { opacity: 0.92, x: 0, y: 0, rotate: 6, scale: 1, transition: { duration: 1.25, ease: EASE_OUT, delay: 1.15 } })}>
         <motion.div style={{ x: sx, y: sy }}>
           <div className="animate-float" style={{ animationDelay: '-4s' }}>
-            <DashboardPreview variant="c" play={ready} delay={1.7} />
+            <FlowPreview />
           </div>
         </motion.div>
       </motion.div>
@@ -75,9 +77,9 @@ export default function HeroStage({ ready, pointer }) {
         </motion.div>
       </motion.div>
 
-      {chip('left-[6%] top-2 sm:left-[14%]', -8, 1.9, 'KPIs & deltas', 'bg-accent text-white')}
-      {chip('right-[4%] top-24 sm:right-[10%]', 7, 2.05, 'Ask in plain English', 'bg-lilac text-ink')}
-      {chip('bottom-6 left-[12%]', 4, 2.2, 'Cross-filtering', 'border border-line-strong bg-card text-ink')}
+      {chip('left-[6%] top-2 sm:left-[14%]', -8, 1.9, 'AI agents & chatbots', 'bg-accent text-white')}
+      {chip('right-[4%] top-24 sm:right-[10%]', 7, 2.05, 'Workflow automation', 'bg-lilac text-ink')}
+      {chip('bottom-6 left-[12%]', 4, 2.2, 'Dashboards & data', 'border border-line-strong bg-card text-ink')}
     </div>
   )
 }

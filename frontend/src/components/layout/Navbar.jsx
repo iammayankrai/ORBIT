@@ -10,8 +10,9 @@ import ScrollProgress from '../../motion/ScrollProgress.jsx'
 import { EASE_OUT, SPRING_SOFT } from '../../motion/tokens.js'
 
 const LINKS = [
-  { label: 'Demos', id: 'demos' },
-  { label: 'Capabilities', id: 'capabilities' },
+  { label: 'Services', id: 'services' },
+  { label: 'Live demos', id: 'lab' },
+  { label: 'Dashboards', id: 'demos' },
   { label: 'Process', id: 'process' },
   { label: 'Work', id: 'work' },
   { label: 'FAQ', id: 'faq' },
@@ -72,7 +73,7 @@ export default function Navbar() {
         <Link to="/" aria-label="Orbit home">
           <Logo />
         </Link>
-        <nav aria-label="Primary" className="hidden items-center gap-1 md:flex">
+        <nav aria-label="Primary" className="hidden items-center gap-1 lg:flex">
           {LINKS.map((l) => {
             const on = home && active === l.id
             return (
@@ -86,8 +87,8 @@ export default function Navbar() {
         <div className="flex items-center gap-2.5">
           <ThemeToggle />
           <Magnetic>
-            <Button to="/#upload" size="sm">
-              Upload data
+            <Button to="/#contact" size="sm">
+              Start a project
             </Button>
           </Magnetic>
         </div>

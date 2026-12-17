@@ -3,6 +3,7 @@ import { motion } from 'framer-motion'
 import { ArrowUpRight } from 'lucide-react'
 import { BRAND_NAME, FOUNDER } from '../../config/brand.js'
 import { DEMOS } from '../../config/demos.js'
+import { SERVICES } from '../../config/services.js'
 import { usePrefersReducedMotion } from '../../motion/hooks.js'
 import { RevealGroup, RevealItem } from '../../motion/Reveal.jsx'
 import { EASE_OUT } from '../../motion/tokens.js'
@@ -28,16 +29,28 @@ export default function Footer() {
   return (
     <footer className="relative overflow-hidden border-t border-line bg-card md:sticky md:bottom-0 md:z-0">
       <div className="mx-auto max-w-7xl px-5 pb-10 pt-16 sm:px-8">
-        <RevealGroup className="grid gap-12 md:grid-cols-[1.4fr_1fr_1fr_1fr]" stagger={0.08}>
+        <RevealGroup className="grid gap-12 sm:grid-cols-2 lg:grid-cols-[1.3fr_1.2fr_1fr_1fr]" stagger={0.08}>
           <RevealItem y={28} scale={1}>
             <Logo />
-            <p className="mt-4 max-w-xs text-[14px] leading-relaxed text-ink-soft">Turn any spreadsheet into a dashboard you can actually explore — then ask it questions in plain English.</p>
+            <p className="mt-4 max-w-xs text-[14px] leading-relaxed text-ink-soft">AI agents, automation, websites, SaaS, CRM tools and data — designed, built and supported end to end.</p>
             <a href={FOUNDER.linkedin} target="_blank" rel="noreferrer" aria-label="LinkedIn" className="mt-5 inline-flex rounded-full border border-line p-2 text-ink-soft transition-[color,border-color,transform] duration-300 hover:-translate-y-0.5 hover:border-line-strong hover:text-ink">
               <LinkedinIcon size={16} />
             </a>
           </RevealItem>
           <RevealItem y={28} scale={1}>
-            <h3 className="eyebrow mb-4">Live demos</h3>
+            <h3 className="eyebrow mb-4">Services</h3>
+            <ul className="flex flex-col gap-2.5">
+              {SERVICES.map((s) => (
+                <li key={s.id}>
+                  <Link to="/#services" className="inline-block text-[14px] text-ink-soft transition-[color,transform] duration-300 hover:translate-x-1 hover:text-ink">
+                    {s.title}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </RevealItem>
+          <RevealItem y={28} scale={1}>
+            <h3 className="eyebrow mb-4">Live dashboards</h3>
             <ul className="flex flex-col gap-2.5">
               {DEMOS.map((d) => (
                 <li key={d.id}>
@@ -49,9 +62,9 @@ export default function Footer() {
             </ul>
           </RevealItem>
           <RevealItem y={28} scale={1}>
-            <h3 className="eyebrow mb-4">Product</h3>
+            <h3 className="eyebrow mb-4">Explore</h3>
             <ul className="flex flex-col gap-2.5 text-[14px] text-ink-soft">
-              {[['Upload your data', '/#upload'], ['Capabilities', '/#capabilities'], ['How it works', '/#process'], ['FAQ', '/#faq']].map(([l, to]) => (
+              {[['Live demos', '/#lab'], ['Upload your data', '/#upload'], ['How a project runs', '/#process'], ['Work', '/#work'], ['FAQ', '/#faq'], ['Start a project', '/#contact']].map(([l, to]) => (
                 <li key={to}>
                   <Link to={to} className="inline-block transition-[color,transform] duration-300 hover:translate-x-1 hover:text-ink">
                     {l}
@@ -59,9 +72,7 @@ export default function Footer() {
                 </li>
               ))}
             </ul>
-          </RevealItem>
-          <RevealItem y={28} scale={1}>
-            <h3 className="eyebrow mb-4">Built by</h3>
+            <h3 className="eyebrow mb-4 mt-8">Built by</h3>
             <p className="text-[14px] font-medium text-ink">{FOUNDER.name}</p>
             <p className="mt-1 text-[13px] leading-relaxed text-ink-soft">{FOUNDER.tagline}</p>
             <a href={FOUNDER.portfolio} target="_blank" rel="noreferrer" className="group mt-4 inline-flex items-center gap-1 text-[14px] font-medium text-accent-dark hover:underline">
@@ -72,9 +83,9 @@ export default function Footer() {
         <Wordmark text={BRAND_NAME.toLowerCase()} />
         <div className="mt-6 flex flex-col gap-2 border-t border-line pt-6 text-[12.5px] text-ink-faint sm:flex-row sm:items-center sm:justify-between">
           <p>
-            © {new Date().getFullYear()} {BRAND_NAME}. Demo datasets are entirely synthetic.
+            © {new Date().getFullYear()} {BRAND_NAME}. All demo data is synthetic.
           </p>
-          <p className="font-mono text-[11.5px] uppercase tracking-wider">React · FastAPI · pandas</p>
+          <p className="font-mono text-[11.5px] uppercase tracking-wider">AI · Automation · Web · Data</p>
         </div>
       </div>
     </footer>
