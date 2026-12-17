@@ -4,6 +4,7 @@
 import {
   aggregate,
   autoGrain,
+  changesInPoints,
   compare,
   effectiveRange,
   groupBy,
@@ -11,6 +12,7 @@ import {
   lowerIsBetter,
   makeMask,
   priorWindow,
+  rangeLabel,
   rankedDimensions,
   timeSeries,
 } from './cube.js'
@@ -30,13 +32,18 @@ export function buildInsights(cube, filters, measure, maxItems = 7) {
   const unit = measure.unit
   const label = measure.name
   const cmp = compare(cube, filters, measure)
+  const inPoints = changesInPoints(measure)
+  // Rates move in points; everything else as a relative change.
+  const change = inPoints ? cmp.points : cmp.delta
+  const changeText = (v) => (inPoints ? `${Math.abs(v).toFixed(1)} pts` : fmtDelta(Math.abs(v)).replace('+', ''))
+  const against = cmp.priorRange ? rangeLabel(cmp.priorRange) : 'the previous period'
 
-  if (cmp.delta != null && Math.abs(cmp.delta) < 0.05) {
-    headline.push({ type: 'info', text: `${label} is ${fmtValue(cmp.current, unit)} — flat against the previous period (${fmtValue(cmp.prior, unit)}).` })
-  } else if (cmp.delta != null) {
+  if (change != null && Math.abs(change) < 0.05) {
+    headline.push({ type: 'info', text: `${label} is ${fmtValue(cmp.current, unit)} — flat against ${against} (${fmtValue(cmp.prior, unit)}).` })
+  } else if (change != null) {
     headline.push({
-      type: tone(cmp.delta, measure),
-      text: `${label} is ${fmtValue(cmp.current, unit)} — ${cmp.delta >= 0 ? 'up' : 'down'} ${fmtDelta(Math.abs(cmp.delta)).replace('+', '')} against the previous period (${fmtValue(cmp.prior, unit)}).`,
+      type: tone(change, measure),
+      text: `${label} is ${fmtValue(cmp.current, unit)} — ${change >= 0 ? 'up' : 'down'} ${changeText(change)} against ${against} (${fmtValue(cmp.prior, unit)}).`,
     })
   } else {
     headline.push({ type: 'info', text: `${label} totals ${fmtValue(cmp.current, unit)} for the current selection.` })
@@ -71,20 +78,25 @@ export function buildInsights(cube, filters, measure, maxItems = 7) {
       const moves = cur
         .map((g) => ({ ...g, before: before.get(g.code) }))
         .filter((g) => g.before && Math.abs(g.before) > 0)
-        .map((g) => ({ ...g, change: ((g.value - g.before) / Math.abs(g.before)) * 100, abs: g.value - g.before }))
+        .map((g) => ({ ...g, change: inPoints ? (g.value - g.before) * (unit === 'frac' ? 100 : 1) : ((g.value - g.before) / Math.abs(g.before)) * 100, abs: g.value - g.before }))
+      // A rate moving 2 points is notable; a total needs to move 5%.
+      const notable = inPoints ? 2 : 5
       if (moves.length >= 2) {
         const sorted = [...moves].sort((a, b) => b.change - a.change)
         const up = sorted[0]
         const down = sorted[sorted.length - 1]
-        if (up.change > 5) out.push({ type: tone(up.change, measure), text: `${up.name} (${dim.name}) grew ${fmtDelta(up.change).replace('+', '')} — the strongest mover.` })
-        if (down.change < -5) out.push({ type: tone(down.change, measure), text: `${down.name} (${dim.name}) fell ${fmtDelta(Math.abs(down.change)).replace('+', '')} versus the previous period.` })
+        if (up.change > notable) out.push({ type: tone(up.change, measure), text: `${up.name} (${dim.name}) ${inPoints ? 'rose' : 'grew'} ${changeText(up.change)} — the strongest mover.` })
+        if (down.change < -notable) out.push({ type: tone(down.change, measure), text: `${down.name} (${dim.name}) fell ${changeText(down.change)} versus ${against}.` })
       }
     }
   }
 
   if (hasDates(cube)) {
-    const grain = autoGrain(cube, effectiveRange(cube, filters))
-    const series = timeSeries(cube, mask, measure, grain)
+    const range = effectiveRange(cube, filters)
+    const grain = autoGrain(cube, range)
+    // Partial first/last periods have low totals by construction: they must
+    // not be called the "lowest" or an "unusual" period.
+    const series = timeSeries(cube, mask, measure, grain, range).filter((p) => !p.partial)
     if (series.length >= 4) {
       const vals = series.map((p) => p.value)
       const mean = vals.reduce((s, v) => s + v, 0) / vals.length

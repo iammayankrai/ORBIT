@@ -110,24 +110,40 @@ export const STORIES = [
 
 export const FAQS = [
   {
-    q: 'What files can I upload?',
-    a: 'Excel (.xlsx, .xls) and CSV files up to 8 MB. Orbit detects the date column, the numeric measures and the categories on its own — no setup. Files with more than 60,000 rows are analysed in full for health checks, and the interactive dashboard uses an even sample.',
+    q: 'What can Orbit build for me?',
+    a: 'AI agents and chatbots, voice agents on the phone, WhatsApp Business automation, n8n and other workflow automation, websites, SaaS products and AI platforms, CRM and internal tools, and the data side — pipelines, data models and Power BI dashboards. Most projects combine two or three of these.',
   },
   {
-    q: 'Is my data stored?',
-    a: 'No. A file is processed once to build the dashboard and nothing is saved to a database or kept after the response. The interactive part — filters, comparisons, cross-filtering — then runs in your own browser.',
+    q: 'Are the demos on this page real?',
+    a: 'The dashboards are fully working: they run on a real analysis engine, and you can upload your own Excel or CSV. The chatbot, WhatsApp, voice, workflow, agent and CRM demos are interactive simulations on made-up data — they show how each solution behaves; a real build connects to your own systems.',
   },
   {
-    q: 'How are the numbers calculated?',
+    q: 'How does a project start?',
+    a: 'Send a short brief from the contact section — which services you are interested in and a line about the work. You get a reply with questions or a proposed scope: what will be built, what it connects to, and how you will know it works.',
+  },
+  {
+    q: 'Is there support after launch?',
+    a: 'Yes. Support and maintenance is a service of its own: monitoring, fixes, updates and the changes that come up once real people use what was built.',
+  },
+  {
+    q: 'What files can I upload to the dashboards?',
+    a: 'Excel (.xlsx, .xls) and CSV files up to 25 MB and 300,000 rows. Orbit finds the header row, the right sheet, the date column, the measures and the categories on its own — no setup. Every row is used for the quality checks and the KPIs. Above 60,000 rows the data reaches the dashboard summarised by day and category, so every figure stays exact under any filter; only files with very many category combinations fall back to a sample, and then the dashboard says its figures are estimates.',
+  },
+  {
+    q: 'Is the file I upload stored?',
+    a: 'Only for a short while, and only so you can keep working with it. Your file is kept on the analysis server so that cleaning options, questions and the cleaned-file export work without uploading it again. It is deleted after 24 hours without use and after 7 days at the latest — or straight away when you choose “Remove file” in the dashboard. It is reachable only through a random link held by your browser tab, is never shared, and is not used for anything else. Filters, comparisons and cross-filtering run in your own browser.',
+  },
+  {
+    q: 'How are the dashboard numbers calculated?',
     a: 'Deterministically. Totals, averages, trends and comparisons are computed directly from your rows. The AI layer is only ever asked to phrase an explanation of numbers that already exist — it never invents or recalculates them.',
   },
   {
-    q: 'Why was the first load slow?',
+    q: 'Why was the first dashboard slow to open?',
     a: 'The analysis server runs on a free tier that sleeps when idle. The first request can take up to a minute to wake it; after that, dashboards open in a couple of seconds.',
   },
   {
-    q: 'Do I need an account?',
-    a: 'No account, no card. Upload a file or open any demo.',
+    q: 'Do I need an account to try anything?',
+    a: 'No account, no card. Every demo on this page is open, and so is the upload.',
   },
   {
     q: 'Can this run on my company’s data?',

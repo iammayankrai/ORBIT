@@ -3,16 +3,17 @@ import { useNavigate } from 'react-router-dom'
 import { AlertTriangle, UploadCloud } from 'lucide-react'
 import { motion } from 'framer-motion'
 import { SPRING_SOFT } from '../../motion/tokens.js'
+import { useLimits } from '../../services/dataService.js'
 import { useDataset } from '../../state/DatasetContext.jsx'
 
 const ACCEPTED = ['.csv', '.xlsx', '.xls']
-const MAX_SIZE = 8 * 1024 * 1024
 
 // Drop a file -> kick off the analysis -> jump straight into the dashboard
 // workspace, which shows its own progress. Only client-side validation lives
 // here; server errors are shown by the workspace.
 export default function UploadPanel({ className = '', id }) {
   const { loadFile } = useDataset()
+  const maxMb = useLimits().max_upload_mb
   const navigate = useNavigate()
   const inputRef = useRef(null)
   const [drag, setDrag] = useState(false)
@@ -25,8 +26,8 @@ export default function UploadPanel({ className = '', id }) {
       setError('Please choose a .csv, .xlsx or .xls file.')
       return
     }
-    if (file.size > MAX_SIZE) {
-      setError('That file is larger than the 8 MB limit for this demo.')
+    if (file.size > maxMb * 1024 * 1024) {
+      setError(`That file is larger than the ${maxMb} MB limit.`)
       return
     }
     setError('')
@@ -62,7 +63,7 @@ export default function UploadPanel({ className = '', id }) {
         </span>
         <div>
           <p className="text-[17px] font-semibold text-ink">Drop an Excel or CSV here</p>
-          <p className="mt-1 text-[13.5px] text-ink-faint">or click to browse · .xlsx .xls .csv · up to 8 MB</p>
+          <p className="mt-1 text-[13.5px] text-ink-faint">or click to browse · .xlsx .xls .csv · up to {maxMb} MB</p>
         </div>
         {error && (
           <motion.p initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: [-8, 7, -5, 3, 0] }} transition={{ duration: 0.5 }} className="flex items-center gap-2 rounded-full bg-negative/10 px-4 py-1.5 text-[13px] text-negative" role="alert" onClick={(e) => e.stopPropagation()}>

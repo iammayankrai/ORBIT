@@ -7,7 +7,7 @@ import { fmtInt, fmtIso, isoToDay } from '../../lib/fmt.js'
 
 const sameRange = (a, b) => (a == null && b == null) || (a && b && a[0] === b[0] && a[1] === b[1])
 
-function DimFilter({ dim, selected, onChange }) {
+function DimFilter({ cube, dim, selected, onChange }) {
   const [open, setOpen] = useState(false)
   const [q, setQ] = useState('')
   const ref = useRef(null)
@@ -26,11 +26,14 @@ function DimFilter({ dim, selected, onChange }) {
     }
   }, [open])
 
+  // Rows of the original file per value: a summarised line stands for
+  // `weights[i]` rows, a sampled row for `scale` rows.
   const options = useMemo(() => {
-    const counts = new Int32Array(dim.dict.length)
-    for (let i = 0; i < dim.codes.length; i++) if (dim.codes[i] >= 0) counts[dim.codes[i]]++
-    return dim.dict.map((name, code) => ({ code, name, count: counts[code] })).sort((a, b) => b.count - a.count)
-  }, [dim])
+    const counts = new Float64Array(dim.dict.length)
+    const w = cube.weights
+    for (let i = 0; i < dim.codes.length; i++) if (dim.codes[i] >= 0) counts[dim.codes[i]] += w ? w[i] : 1
+    return dim.dict.map((name, code) => ({ code, name, count: counts[code] * cube.scale })).sort((a, b) => b.count - a.count)
+  }, [cube, dim])
 
   const shown = q ? options.filter((o) => o.name.toLowerCase().includes(q.toLowerCase())) : options
   const n = selected?.size ?? 0
@@ -171,7 +174,7 @@ export default function FilterBar({ cube, filters, onChange, rowCount }) {
 
         <div className="flex flex-wrap items-center gap-2">
           {cube.dimensions.slice(0, 8).map((d) => (
-            <DimFilter key={d.name} dim={d} selected={filters.dims[d.name]} onChange={(set) => setDim(d.name, set)} />
+            <DimFilter key={d.name} cube={cube} dim={d} selected={filters.dims[d.name]} onChange={(set) => setDim(d.name, set)} />
           ))}
           {dirty && (
             <button type="button" onClick={() => onChange({ ...filters, dims: {} })} className="inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[12.5px] font-medium text-negative hover:bg-negative/10">
@@ -181,8 +184,8 @@ export default function FilterBar({ cube, filters, onChange, rowCount }) {
         </div>
 
         <p className="ml-auto text-[12px] text-ink-faint tabular" aria-live="polite">
-          <span className="font-semibold text-ink">{fmtInt(rowCount)}</span> of {fmtInt(cube.n)} rows
-          {cube.sampled && <span title={`The file has ${fmtInt(cube.totalRows)} rows; the dashboard uses an even sample of ${fmtInt(cube.n)}.`}> · sampled</span>}
+          <span className="font-semibold text-ink">{cube.sampled ? '≈ ' : ''}{fmtInt(rowCount)}</span> of {fmtInt(cube.totalRows)} rows
+          {cube.sampled && <span title={`This file has too many category combinations to summarise exactly, so the dashboard works on a random sample of ${fmtInt(cube.n)} of its ${fmtInt(cube.totalRows)} rows and scales totals back up. Exact totals are in the Quality tab.`}> · estimated from a sample</span>}
         </p>
       </div>
     </div>

@@ -67,7 +67,7 @@ export default function Intro() {
         <span>
           <span ref={counter}>000</span>%
         </span>
-        <span className="hidden sm:inline">Turn your data into decisions</span>
+        <span className="hidden sm:inline">AI · Automation · Web · Data</span>
       </div>
     </motion.div>
   )

@@ -306,6 +306,72 @@ html.lenis body {
   animation-delay: calc(var(--i, 0) * 16ms);
 }
 
+/* ---- Services selector: two rings of services turning around the centre ------ */
+@keyframes svc-spin {
+  to {
+    rotate: 360deg;
+  }
+}
+.svc-ring {
+  animation: svc-spin var(--d, 100s) linear infinite var(--dir, normal);
+}
+/* Each service turns the other way at the same speed, so it stays upright. */
+.svc-planet {
+  animation: svc-spin var(--d, 100s) linear infinite var(--back, reverse);
+}
+.svc-orbit:hover .svc-ring,
+.svc-orbit:hover .svc-planet,
+.svc-orbit:focus-within .svc-ring,
+.svc-orbit:focus-within .svc-planet,
+.svc-orbit[data-off="true"] .svc-ring,
+.svc-orbit[data-off="true"] .svc-planet {
+  animation-play-state: paused;
+}
+
+/* ---- Demo lab ----------------------------------------------------------------- */
+@keyframes typing-dot {
+  0%,
+  60%,
+  100% {
+    transform: translateY(0);
+    opacity: 0.45;
+  }
+  30% {
+    transform: translateY(-4px);
+    opacity: 1;
+  }
+}
+.typing-dot {
+  animation: typing-dot 1.1s ease-in-out infinite;
+  animation-delay: calc(var(--i, 0) * 0.16s);
+}
+/* Voice waveform: bars breathe while someone is speaking, rest when not. */
+@keyframes wave {
+  from {
+    transform: scaleY(0.22);
+  }
+  to {
+    transform: scaleY(1);
+  }
+}
+.wave-bar {
+  animation: wave 0.52s ease-in-out infinite alternate;
+  animation-delay: calc(var(--i, 0) * -0.137s);
+}
+.wave[data-on="false"] .wave-bar {
+  animation: none;
+  transform: scaleY(0.16);
+}
+/* Workflow: dashes travel along the edges a run has passed through. */
+@keyframes flow-dash {
+  to {
+    stroke-dashoffset: -22;
+  }
+}
+.flow-edge {
+  animation: flow-dash 0.9s linear infinite;
+}
+
 /* ---- Theme switch: the circular reveal is driven from ThemeProvider ---------- */
 ::view-transition-old(root),
 ::view-transition-new(root) {
@@ -321,7 +387,12 @@ html.lenis body {
   .animate-float,
   .glow-drift,
   .orbit-ring__body,
-  .heat-cell {
+  .heat-cell,
+  .svc-ring,
+  .svc-planet,
+  .typing-dot,
+  .wave-bar,
+  .flow-edge {
     animation: none !important;
   }
 }

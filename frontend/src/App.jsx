@@ -39,7 +39,9 @@ function ScrollManager({ location }) {
     }
     first.current = false
     return () => clearTimeout(timer)
-  }, [location.pathname, location.hash]) // eslint-disable-line react-hooks/exhaustive-deps
+    // `key` is new on every navigation, including a click on a link to the
+    // section already in the URL - so that scrolls there again too.
+  }, [location.pathname, location.hash, location.key]) // eslint-disable-line react-hooks/exhaustive-deps
   return null
 }
 

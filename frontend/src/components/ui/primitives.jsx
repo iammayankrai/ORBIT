@@ -72,18 +72,24 @@ export function Select({ value, onChange, options, label, className = '' }) {
   )
 }
 
-export function DeltaPill({ delta, lowerBetter = false, className = '' }) {
-  if (delta == null || !Number.isFinite(delta)) return null
-  const flat = Math.abs(delta) < 0.05
-  const good = lowerBetter ? delta < 0 : delta > 0
+// A change against the previous period: `delta` is a relative change in %,
+// `points` (used instead when given) a change in percentage points - the
+// right way to show a rate such as On Time % or Margin moving.
+export function DeltaPill({ delta, points = null, lowerBetter = false, className = '', title }) {
+  const v = points ?? delta
+  if (v == null || !Number.isFinite(v)) return null
+  const flat = Math.abs(v) < 0.05
+  const good = lowerBetter ? v < 0 : v > 0
   const color = flat ? 'text-ink-faint bg-card-alt' : good ? 'text-positive bg-positive/10' : 'text-negative bg-negative/10'
-  const arrow = flat ? '→' : delta > 0 ? '▲' : '▼'
+  const arrow = flat ? '→' : v > 0 ? '▲' : '▼'
+  const text = points != null ? `${Math.abs(v).toFixed(1)} pts` : `${Math.abs(v).toFixed(Math.abs(v) >= 100 ? 0 : 1)}%`
   return (
-    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11.5px] font-semibold tabular ${color} ${className}`}>
+    <span title={title} className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11.5px] font-semibold tabular ${color} ${className}`}>
       <span aria-hidden="true" className="text-[8px]">
         {arrow}
       </span>
-      {Math.abs(delta).toFixed(Math.abs(delta) >= 100 ? 0 : 1)}%
+      <span className="sr-only">{flat ? 'unchanged' : v > 0 ? 'up' : 'down'} </span>
+      {text}
     </span>
   )
 }

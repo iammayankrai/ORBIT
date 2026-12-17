@@ -1,9 +1,9 @@
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useMemo, useState } from 'react'
 import { motion } from 'framer-motion'
 import { usePrefersReducedMotion } from '../../motion/hooks.js'
 import { EASE_OUT } from '../../motion/tokens.js'
 import { Area, Bar, CartesianGrid, Cell, ComposedChart, Line, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import { fmtAxis, fmtPct, fmtValue } from '../../lib/fmt.js'
+import { fmtAxis, fmtDay, fmtPct, fmtValue } from '../../lib/fmt.js'
 
 const SERIES = ['var(--s1)', 'var(--s2)', 'var(--s3)', 'var(--s4)', 'var(--s5)', 'var(--s6)', 'var(--s7)']
 export const seriesColor = (i) => SERIES[i % SERIES.length]
@@ -35,6 +35,11 @@ function TrendTooltip({ active, payload, unit, name }) {
   return (
     <TipShell title={p.label}>
       <Row color="var(--accent)" label={name} value={fmtValue(p.value, unit)} />
+      {p.partial && (
+        <p className="text-[11.5px] text-ink-faint">
+          Partial period: {fmtDay(p.partial.from, false)} – {fmtDay(p.partial.to, false)} only
+        </p>
+      )}
       {p.prior != null && <Row color="var(--ink-faint)" label={p.priorLabel ? `Prior (${p.priorLabel})` : 'Prior period'} value={fmtValue(p.prior, unit)} />}
     </TipShell>
   )
@@ -58,9 +63,21 @@ function useDrawOnce(enabled, ms = 1500) {
 export function TrendChart({ data, unit, name, type = 'area', height = 300, showPrior = false, color = 'var(--accent)', animateOnMount = false }) {
   const gid = `g${useId().replace(/[^a-zA-Z0-9]/g, '')}`
   const anim = useDrawOnce(animateOnMount)
+  // A partial first/last period (the data or the range stops part-way
+  // through it) is drawn dashed, joined to its full neighbour, so its lower
+  // total doesn't read as a real drop.
+  const rows = useMemo(
+    () =>
+      data.map((p, i) => {
+        const edge = p.partial || data[i - 1]?.partial || data[i + 1]?.partial
+        return { ...p, solid: p.partial ? null : p.value, dashed: edge ? p.value : null }
+      }),
+    [data],
+  )
+  const anyPartial = rows.some((p) => p.partial)
   return (
     <ResponsiveContainer width="100%" height={height}>
-      <ComposedChart data={data} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+      <ComposedChart data={rows} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
         <defs>
           <linearGradient id={gid} x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stopColor={color} stopOpacity={0.3} />
@@ -71,9 +88,16 @@ export function TrendChart({ data, unit, name, type = 'area', height = 300, show
         <XAxis dataKey="label" tickLine={false} axisLine={false} tick={axisTick} minTickGap={28} interval="preserveStartEnd" />
         <YAxis tickLine={false} axisLine={false} width={50} tick={axisTick} tickFormatter={(v) => fmtAxis(v, unit)} />
         <Tooltip content={<TrendTooltip unit={unit} name={name} />} cursor={{ stroke: 'var(--line-strong)', strokeDasharray: '3 3' }} isAnimationActive={false} />
-        {type === 'bar' && <Bar dataKey="value" fill={color} radius={[4, 4, 0, 0]} maxBarSize={38} isAnimationActive={anim} animationDuration={900} animationEasing="ease-out" />}
-        {type === 'line' && <Line dataKey="value" stroke={color} strokeWidth={2.4} dot={false} activeDot={{ r: 4 }} isAnimationActive={anim} animationDuration={1300} animationEasing="ease-out" />}
-        {type === 'area' && <Area dataKey="value" stroke={color} strokeWidth={2.4} fill={`url(#${gid})`} isAnimationActive={anim} animationDuration={1300} animationEasing="ease-out" activeDot={{ r: 4 }} />}
+        {type === 'bar' && (
+          <Bar dataKey="value" fill={color} radius={[4, 4, 0, 0]} maxBarSize={38} isAnimationActive={anim} animationDuration={900} animationEasing="ease-out">
+            {rows.map((p) => (
+              <Cell key={p.label} fillOpacity={p.partial ? 0.35 : 1} stroke={p.partial ? color : undefined} strokeDasharray={p.partial ? '3 3' : undefined} />
+            ))}
+          </Bar>
+        )}
+        {type === 'line' && <Line dataKey="solid" stroke={color} strokeWidth={2.4} dot={false} activeDot={{ r: 4 }} isAnimationActive={anim} animationDuration={1300} animationEasing="ease-out" />}
+        {type === 'area' && <Area dataKey="solid" stroke={color} strokeWidth={2.4} fill={`url(#${gid})`} isAnimationActive={anim} animationDuration={1300} animationEasing="ease-out" activeDot={{ r: 4 }} />}
+        {type !== 'bar' && anyPartial && <Line dataKey="dashed" stroke={color} strokeWidth={2} strokeDasharray="4 4" dot={(props) => (props.payload.partial ? <circle key={props.index} cx={props.cx} cy={props.cy} r={4} fill="var(--card)" stroke={color} strokeWidth={2} /> : <g key={props.index} />)} activeDot={{ r: 4 }} isAnimationActive={false} />}
         {showPrior && <Line dataKey="prior" stroke="var(--ink-faint)" strokeWidth={1.6} strokeDasharray="5 4" dot={false} connectNulls isAnimationActive={false} />}
       </ComposedChart>
     </ResponsiveContainer>
