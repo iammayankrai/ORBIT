@@ -180,6 +180,16 @@ class DatasetStore:
             self._remember(token, entry)
             return entry
 
+    def delete(self, token: str | None) -> bool:
+        """Removes a dataset from memory and from disk, at its owner's
+        request. True if there was anything to remove."""
+        if not token:
+            return False
+        with self._lock:
+            held = self._entries.pop(token, None) is not None
+        persisted = self.blobs.delete(token) if self.blobs else False
+        return held or persisted
+
     def sweep(self) -> dict[str, int]:
         """Expiry and crash clean-up, in memory and on disk. Run at
         start-up and then periodically."""

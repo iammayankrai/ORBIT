@@ -92,10 +92,6 @@ class AIMetric(BaseModel):
     value: str
 
 
-class AskRequest(BaseModel):
-    question: str
-
-
 class AskResponse(BaseModel):
     question: str
     intent: str

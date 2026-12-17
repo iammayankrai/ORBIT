@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { analyzeDataset, savedSession, saveSession } from '../services/dataService.js'
+import { analyzeDataset, forgetDataset, savedSession, saveSession } from '../services/dataService.js'
 import { buildCube } from '../lib/cube.js'
 
 const DatasetContext = createContext(null)
@@ -110,7 +110,15 @@ export function DatasetProvider({ children }) {
     setState(EMPTY)
   }, [])
 
-  const value = useMemo(() => ({ ...state, loadSample, loadFile, resume, updateOptions, reset }), [state, loadSample, loadFile, resume, updateOptions, reset])
+  // Delete the upload from the server, then start over. Throws if the server
+  // could not be reached: the file is then still there, and the dashboard
+  // stays open so the visitor can try again.
+  const forget = useCallback(async () => {
+    await forgetDataset(current.current.source)
+    reset()
+  }, [reset])
+
+  const value = useMemo(() => ({ ...state, loadSample, loadFile, resume, updateOptions, reset, forget }), [state, loadSample, loadFile, resume, updateOptions, reset, forget])
   return <DatasetContext.Provider value={value}>{children}</DatasetContext.Provider>
 }
 

@@ -2,11 +2,9 @@
 cache keyed by (dataset, question) so repeated questions against the same
 dataset don't re-invoke the AI provider.
 
-In-memory, not a database, because this MVP has no database anymore — the
-whole analysis pipeline is stateless (see data_analysis_service.py) and
-this API runs as a single free-tier instance. State resets on a redeploy or
-cold-start restart; that's an acceptable MVP tradeoff. Swap for Redis if
-this ever runs as more than one process.
+In-memory, because this API runs as a single free-tier instance. State
+resets on a redeploy or cold-start restart; that's an acceptable MVP
+tradeoff. Swap for Redis if this ever runs as more than one process.
 """
 
 from __future__ import annotations
@@ -14,7 +12,7 @@ from __future__ import annotations
 import hashlib
 import threading
 import time
-from collections import defaultdict, deque
+from collections import deque
 
 from app.config import settings
 
@@ -25,21 +23,11 @@ def hash_client(identifier: str) -> str:
     return hashlib.sha256(f"orbit-client:{identifier}".encode()).hexdigest()[:32]
 
 
-def hash_dataset(file_bytes: bytes | None, dataset_label: str) -> str:
-    """Stable identity for a dataset: the bundled sample is identified by
-    its label, an uploaded file by a hash of its bytes — so re-asking the
-    same question against the same file hits the cache, and a different
-    file never collides with it."""
-    if file_bytes is None:
-        return f"label:{dataset_label}"
-    return hashlib.sha256(file_bytes).hexdigest()[:24]
-
-
 def hash_question(dataset_key: str, question: str) -> str:
     return hashlib.sha256(f"{dataset_key}:{question.strip().lower()}".encode()).hexdigest()
 
 
-_daily_hits: dict[str, deque[float]] = defaultdict(deque)
+_daily_hits: dict[str, deque[float]] = {}
 _answer_cache: dict[str, tuple[float, dict]] = {}
 # Questions are answered in worker threads, several at once, so every read
 # and write of the state above happens under this lock.
@@ -51,11 +39,23 @@ def _prune(hits: deque[float], now: float) -> None:
         hits.popleft()
 
 
+def _hits_for(client_key: str, now: float) -> deque[float] | None:
+    """The client's hits in the last day; a client with none is forgotten,
+    so the table can't grow without bound. Call with `_lock` held."""
+    hits = _daily_hits.get(client_key)
+    if hits is None:
+        return None
+    _prune(hits, now)
+    if not hits:
+        del _daily_hits[client_key]
+        return None
+    return hits
+
+
 def is_rate_limited(client_key: str) -> bool:
     with _lock:
-        hits = _daily_hits[client_key]
-        _prune(hits, time.time())
-        return len(hits) >= settings.AI_DAILY_LIMIT
+        hits = _hits_for(client_key, time.time())
+        return hits is not None and len(hits) >= settings.AI_DAILY_LIMIT
 
 
 def reserve_hit(client_key: str) -> float | None:
@@ -65,10 +65,11 @@ def reserve_hit(client_key: str) -> float | None:
     when the limit is reached."""
     with _lock:
         now = time.time()
-        hits = _daily_hits[client_key]
-        _prune(hits, now)
-        if len(hits) >= settings.AI_DAILY_LIMIT:
+        hits = _hits_for(client_key, now)
+        if (len(hits) if hits else 0) >= settings.AI_DAILY_LIMIT:
             return None
+        if hits is None:
+            hits = _daily_hits[client_key] = deque()
         hits.append(now)
         return now
 
@@ -76,15 +77,28 @@ def reserve_hit(client_key: str) -> float | None:
 def release_hit(client_key: str, token: float) -> None:
     """Give back a reserved hit when no answer was produced."""
     with _lock:
+        hits = _daily_hits.get(client_key)
+        if hits is None:
+            return
         try:
-            _daily_hits[client_key].remove(token)
+            hits.remove(token)
         except ValueError:
             pass
+        if not hits:
+            del _daily_hits[client_key]
 
 
-def record_hit(client_key: str) -> None:
+def sweep() -> int:
+    """Forgets clients whose hits are all older than a day, and answers past
+    their time-to-live. Run periodically; returns how many entries went."""
     with _lock:
-        _daily_hits[client_key].append(time.time())
+        now = time.time()
+        before = len(_daily_hits) + len(_answer_cache)
+        for key in list(_daily_hits):
+            _hits_for(key, now)
+        for key in [k for k, (cached_at, _) in _answer_cache.items() if now - cached_at > settings.AI_CACHE_TTL_SECONDS]:
+            del _answer_cache[key]
+        return before - len(_daily_hits) - len(_answer_cache)
 
 
 def get_cached_answer(question_hash: str) -> dict | None:

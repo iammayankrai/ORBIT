@@ -132,6 +132,17 @@ async function withDataset(source, send) {
   return result
 }
 
+// Deletes the upload from the server now, instead of leaving it to expire.
+// The id travels in the request body, never in the URL.
+export async function forgetDataset(source) {
+  const id = source && !source.useSample ? idFor(source) : null
+  if (!id) return
+  const body = new FormData()
+  body.append('dataset_id', id)
+  await request('/data/forget', { method: 'POST', body, timeoutMs: 30_000 })
+  if (source.file) latestIds.delete(source.file)
+}
+
 // Generous timeouts: the free-tier backend can need ~a minute to wake from
 // sleep, and a large upload takes a while on a slow connection.
 export function analyzeDataset(source, { onProgress } = {}) {

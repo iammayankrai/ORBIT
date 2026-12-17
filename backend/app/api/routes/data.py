@@ -261,6 +261,19 @@ async def ask(
     return {**result, **fresh_id, "source": "live" if settings.is_live_ai else "demo"}
 
 
+@router.post("/forget")
+async def forget(dataset_id: str = Form(..., max_length=200)) -> dict[str, bool]:
+    """Deletes an uploaded dataset now - the parsed copy in memory and the
+    file on disk - instead of waiting for it to expire. A POST with the id in
+    the body, like every other endpoint: the id is a bearer secret and must
+    not appear in a URL, where access logs would record it.
+
+    Answers the same whether or not the id existed, so it can't be used to
+    test ids."""
+    await run_in_threadpool(store.delete, dataset_id)
+    return {"deleted": True}
+
+
 def _csv_chunks(df: pd.DataFrame, chunk_rows: int = 20_000) -> Iterator[bytes]:
     date_cols = [c for c in df.columns if pd.api.types.is_datetime64_any_dtype(df[c])]
     formats = {}

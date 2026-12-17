@@ -90,10 +90,21 @@ class Settings:
     MAX_REQUEST_BODY_BYTES: int = int(os.getenv("MAX_REQUEST_BODY_BYTES", "0")) or (MAX_UPLOAD_MB * 1024 * 1024 + 1024 * 1024)
 
     ENVIRONMENT: str = os.getenv("ENVIRONMENT", "development")
+    LOG_LEVEL: str = os.getenv("LOG_LEVEL", "INFO").upper()
+
+    # How many reverse proxies sit in front of this server, each appending to
+    # X-Forwarded-For. The client address is taken that many entries from the
+    # right; anything further left is client-supplied and never trusted (see
+    # utils/security.py). 0 = no proxy: ignore the header.
+    TRUSTED_PROXY_HOPS: int = max(0, int(os.getenv("TRUSTED_PROXY_HOPS", "1")))
 
     @property
     def max_upload_bytes(self) -> int:
         return self.MAX_UPLOAD_MB * 1024 * 1024
+
+    @property
+    def is_production(self) -> bool:
+        return self.ENVIRONMENT.lower() == "production"
 
     @property
     def is_live_ai(self) -> bool:

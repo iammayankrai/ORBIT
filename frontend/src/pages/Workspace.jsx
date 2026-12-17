@@ -3,7 +3,7 @@ import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom'
 import { LayoutGroup, motion } from 'framer-motion'
 import OrbitMark from '../motion/OrbitMark.jsx'
 import { EASE_OUT, SPRING_SOFT } from '../motion/tokens.js'
-import { AlertTriangle, Check, Layers, LayoutDashboard, LineChart, Loader2, Sparkles, Swords, Table2, ShieldCheck, Upload } from 'lucide-react'
+import { AlertTriangle, Check, Layers, LayoutDashboard, LineChart, Loader2, Sparkles, Swords, Table2, ShieldCheck, Trash2, Upload } from 'lucide-react'
 import Logo from '../components/layout/Logo.jsx'
 import ThemeToggle from '../components/layout/ThemeToggle.jsx'
 import Button from '../components/ui/Button.jsx'
@@ -92,7 +92,29 @@ function ErrorScreen({ message, onRetry }) {
   )
 }
 
-function TopBar({ label, onFile, demoId, onDemo, cube }) {
+// Deletes the visitor's upload from the server. Shown for uploads only - a
+// demo is not theirs to remove.
+function RemoveFile({ onForget }) {
+  const [state, setState] = useState('idle') // idle | busy | failed
+  const remove = async () => {
+    if (!window.confirm('Remove this file from the server? The dashboard will close; you can upload the file again at any time.')) return
+    setState('busy')
+    try {
+      await onForget()
+    } catch {
+      setState('failed')
+    }
+  }
+  return (
+    <Button size="sm" variant="secondary" onClick={remove} disabled={state === 'busy'} title={state === 'failed' ? 'Could not reach the server — the file has not been removed. Try again.' : 'Delete this file from the server now'}>
+      {state === 'busy' ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <Trash2 size={14} className={state === 'failed' ? 'text-negative' : undefined} aria-hidden="true" />}
+      <span className="hidden lg:inline">{state === 'failed' ? 'Retry remove' : 'Remove file'}</span>
+      <span className="sr-only lg:hidden">Remove file</span>
+    </Button>
+  )
+}
+
+function TopBar({ label, onFile, demoId, onDemo, cube, onForget }) {
   const inputRef = useRef(null)
   return (
     <motion.header className="glass fixed inset-x-0 top-0 z-50 h-14 border-b border-line" initial={{ y: '-100%' }} animate={{ y: 0 }} transition={{ duration: 0.7, ease: EASE_OUT }}>
@@ -120,6 +142,7 @@ function TopBar({ label, onFile, demoId, onDemo, cube }) {
           <Button size="sm" variant="secondary" onClick={() => inputRef.current?.click()}>
             <Upload size={14} aria-hidden="true" /> <span className="hidden sm:inline">Upload</span>
           </Button>
+          {onForget && <RemoveFile onForget={onForget} />}
           <ThemeToggle />
         </div>
       </div>
@@ -127,7 +150,7 @@ function TopBar({ label, onFile, demoId, onDemo, cube }) {
   )
 }
 
-function Dashboard({ analysis, cube, source, label, demoId, onFile, onDemo, onOptions, refreshing, refreshError }) {
+function Dashboard({ analysis, cube, source, label, demoId, onFile, onDemo, onForget, onOptions, refreshing, refreshError }) {
   const primary = useMemo(() => pickPrimary(cube), [cube])
   const measures = useMemo(() => realMeasures(cube), [cube])
   const [filters, setFilters] = useState(() => ({ range: defaultRange(cube), dims: {} }))
@@ -171,7 +194,7 @@ function Dashboard({ analysis, cube, source, label, demoId, onFile, onDemo, onOp
 
   return (
     <>
-      <TopBar label={label} cube={cube} demoId={demoId} onDemo={onDemo} onFile={onFile} />
+      <TopBar label={label} cube={cube} demoId={demoId} onDemo={onDemo} onFile={onFile} onForget={source?.useSample ? null : onForget} />
       <div className="pt-14">
         <FilterBar cube={cube} filters={filters} onChange={setFilters} rowCount={rowCount} />
         <div className="mx-auto flex max-w-[1600px] flex-col gap-0 md:flex-row">
@@ -234,7 +257,7 @@ function Dashboard({ analysis, cube, source, label, demoId, onFile, onDemo, onOp
 }
 
 export default function Workspace() {
-  const { status, analysis, cube, source, label, error, progress, refreshing, refreshError, loadSample, loadFile, resume, updateOptions } = useDataset()
+  const { status, analysis, cube, source, label, error, progress, refreshing, refreshError, loadSample, loadFile, resume, updateOptions, forget } = useDataset()
   const [params, setParams] = useSearchParams()
   const navigate = useNavigate()
   const demo = params.get('demo')
@@ -277,7 +300,7 @@ export default function Workspace() {
   return (
     <div className="min-h-svh bg-paper">
       {status === 'ready' && analysis ? (
-        <Dashboard key={analysis.dataset_name + (source?.useSample ? source.sampleId : 'file')} analysis={analysis} cube={cube} source={source} label={shellLabel} demoId={demoId} onFile={onFile} onDemo={onDemo} onOptions={updateOptions} refreshing={refreshing} refreshError={refreshError} />
+        <Dashboard key={analysis.dataset_name + (source?.useSample ? source.sampleId : 'file')} analysis={analysis} cube={cube} source={source} label={shellLabel} demoId={demoId} onFile={onFile} onDemo={onDemo} onForget={forget} onOptions={updateOptions} refreshing={refreshing} refreshError={refreshError} />
       ) : (
         <>
           <TopBar label={shellLabel} cube={null} demoId={demoId} onDemo={onDemo} onFile={onFile} />

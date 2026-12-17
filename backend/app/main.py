@@ -10,19 +10,32 @@ from starlette.concurrency import run_in_threadpool
 
 from app.api.routes import arena, data, health
 from app.config import settings
+from app.services import rate_limiter
 from app.services.dataset_store import store
 from app.utils.security import client_identifier, general_limiter
 
+# uvicorn only configures its own loggers; without this the app's INFO lines
+# (start-up, sweeps) have no handler and are dropped.
+logging.basicConfig(level=getattr(logging, settings.LOG_LEVEL, logging.INFO), format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("orbit")
+
+
+def _sweep() -> dict[str, int]:
+    """Everything that expires: stored datasets, and rate-limit records of
+    clients that have gone quiet."""
+    removed = store.sweep()
+    removed["rate_limit_clients"] = general_limiter.sweep()
+    removed["ai_limit_entries"] = rate_limiter.sweep()
+    return removed
 
 
 async def _sweep_forever() -> None:
     while True:
         await asyncio.sleep(max(settings.DATASET_SWEEP_SECONDS, 5))
         try:
-            await run_in_threadpool(store.sweep)
+            await run_in_threadpool(_sweep)
         except Exception:  # noqa: BLE001 - a failed sweep must not end the loop
-            logger.exception("Dataset store sweep failed")
+            logger.exception("Periodic sweep failed")
 
 
 @asynccontextmanager
@@ -30,7 +43,7 @@ async def lifespan(_: FastAPI):
     # Recovery: whatever the previous process left on disk is checked before
     # the first request - expired files and the debris of an interrupted
     # upload go, every dataset still valid stays reachable by its id.
-    removed = await run_in_threadpool(store.sweep)
+    removed = await run_in_threadpool(_sweep)
     logger.info("Dataset store ready: %s; start-up sweep removed %s", store.stats(), removed)
     sweeper = asyncio.create_task(_sweep_forever())
     try:
@@ -39,7 +52,10 @@ async def lifespan(_: FastAPI):
         sweeper.cancel()
 
 
-app = FastAPI(title=f"{settings.BRAND_NAME} API", version="0.1.0", lifespan=lifespan)
+# The interactive API docs are a development aid; a public deployment does
+# not advertise its schema.
+_docs = {"docs_url": None, "redoc_url": None, "openapi_url": None} if settings.is_production else {}
+app = FastAPI(title=f"{settings.BRAND_NAME} API", version="0.1.0", lifespan=lifespan, **_docs)
 
 app.add_middleware(
     CORSMiddleware,

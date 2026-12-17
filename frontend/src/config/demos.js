@@ -115,7 +115,7 @@ export const FAQS = [
   },
   {
     q: 'Is my data stored?',
-    a: 'No. A file is processed once to build the dashboard and nothing is saved to a database or kept after the response. The interactive part — filters, comparisons, cross-filtering — then runs in your own browser.',
+    a: 'Only for a short while, and only so you can keep working with it. Your file is kept on the analysis server so that cleaning options, questions and the cleaned-file export work without uploading it again. It is deleted after 24 hours without use and after 7 days at the latest — or straight away when you choose “Remove file” in the dashboard. It is reachable only through a random link held by your browser tab, is never shared, and is not used for anything else. Filters, comparisons and cross-filtering run in your own browser.',
   },
   {
     q: 'How are the numbers calculated?',

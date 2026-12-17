@@ -12,6 +12,16 @@ services:
         value: 3.11.9
       - key: BRAND_NAME
         value: Orbit
+      # Turns the interactive API docs (/docs, /openapi.json) off.
+      - key: ENVIRONMENT
+        value: production
+      # Rate limits are per client address, read from X-Forwarded-For counting
+      # this many entries from the right (see backend/app/utils/security.py).
+      # Render serves through Cloudflare and then its own load balancer, hence
+      # 2. Too high lets a caller forge an address; too low lumps every
+      # visitor together as one - so check it against a real request's header.
+      - key: TRUSTED_PROXY_HOPS
+        value: "2"
       - key: AI_MODE
         value: demo
       - key: AI_DAILY_LIMIT
