@@ -59,7 +59,7 @@ Orbit computes every number itself and a model only phrases the explanation, so 
 - **Contestants** come from `ARENA_MODELS`, a comma-separated list of `provider:model[=Label]`, for example `gemini:gemini-1.5-flash,anthropic:claude-opus-5-5,openai:some-model=My model`. Providers: `gemini` (`GEMINI_API_KEY`), `anthropic` (`ANTHROPIC_API_KEY`), and `openai` for any OpenAI-compatible server (`OPENAI_API_KEY`, `OPENAI_BASE_URL`). Orbit's own template answer competes as a no-AI baseline unless `ARENA_INCLUDE_TEMPLATE=false`. The arena switches on once two contestants are available.
 - **Leaderboard**: an Elo-style rating (start 1000), win rate, average response time, and **numbers grounded** — the share of a model's answers in which every number it quoted was found in the data it was given. That check is automatic and is a flag rather than a verdict (a correct unit conversion is flagged too).
 - **No stand-ins**: if a model fails or declines, another contestant takes its place; a failed call is never replaced by a template answer scored under that model's name.
-- A comparison counts as one question against `AI_DAILY_LIMIT` and calls two models. Votes are anonymous, one per comparison, and held in memory only, so the leaderboard resets when the server restarts.
+- A comparison counts as one question against `AI_DAILY_LIMIT` and calls two models. Votes are anonymous and one per comparison. Ratings and vote counts are saved to a small SQLite file in `DATASET_DIR`, so the leaderboard survives a restart (on Render's free plan the disk itself is wiped on every deploy and spin-down; attach a persistent disk to keep it).
 
 ### Large files and many users
 
@@ -292,7 +292,7 @@ This is why the live site can sit on a free-tier host indefinitely without an AI
 - Maximum prompt/response length and request timeout on every AI call.
 - Short-lived answer cache, keyed by the specific dataset's content hash plus the question — so repeated questions don't re-invoke the AI provider, and a cached answer for one file is never served for a different one.
 - The AI layer only ever explains numbers `data_analysis_service.py` already computed with pandas — it never computes or invents a number itself.
-- CORS allowlist, request body size limit, and a generic error response for unhandled exceptions (real errors are logged server-side, never shown to the user).
+- CORS allowlist, request body size limit, and a generic error response for unhandled exceptions (real errors are logged server-side, never shown to the user). Every response carries an `X-Request-ID`; an unexpected failure shows the visitor that id as a reference, and the server log line carries the same one.
 
 ## Tech stack
 

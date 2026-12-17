@@ -7,8 +7,9 @@ explains identical, already-computed facts. Because the facts are known,
 each answer is also checked automatically: any number it mentions that is
 not in the data it was given is flagged.
 
-State (open battles, ratings) is in memory and per process, like the rest
-of the app: it resets on restart.
+Open battles are in memory and per process: a restart ends them. Ratings
+and vote counts are also written to disk (`arena_store`), so the
+leaderboard carries on where it left off.
 """
 
 from __future__ import annotations
@@ -22,9 +23,11 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from app.config import settings
+from app.services.arena_store import STATS, ArenaStore
 from app.services.providers.base import AIProvider, ProviderError
 from app.services.providers.demo_provider import DemoProvider
 
@@ -180,11 +183,28 @@ def check_numbers(answer: str, context: dict[str, Any], metrics: list[dict[str, 
 
 
 class Arena:
-    def __init__(self, contestants: list[Contestant]) -> None:
+    def __init__(self, contestants: list[Contestant], ratings: ArenaStore | None = None) -> None:
+        """`ratings`, when given, is where the leaderboard is kept between
+        restarts; without it the arena is memory only."""
         self.contestants = {c.id: c for c in contestants}
         self._battles: dict[str, dict[str, Any]] = {}
         self._lock = threading.Lock()
+        self._ratings = ratings
         self.votes = 0
+        if ratings is not None:
+            saved, self.votes = ratings.load()
+            # A model no longer configured keeps its row but is not loaded;
+            # one configured for the first time starts fresh.
+            for cid, stats in saved.items():
+                contestant = self.contestants.get(cid)
+                if contestant is not None:
+                    for name in STATS:
+                        setattr(contestant, name, stats[name])
+
+    def _save(self, *changed: Contestant) -> None:
+        """Call with `_lock` held, after changing these contestants."""
+        if self._ratings is not None:
+            self._ratings.save(changed, self.votes)
 
     def available(self) -> list[Contestant]:
         return [c for c in self.contestants.values() if c.available()]
@@ -210,13 +230,10 @@ class Arena:
         started = time.perf_counter()
         try:
             text = c.instance().explain(intent=built["intent"], question=question, context=built["context"])
-        except ProviderError:
+        except Exception:  # noqa: BLE001 - ProviderError or anything else: a broken contestant must not sink the battle
             with self._lock:
                 c.errors += 1
-            return None
-        except Exception:  # noqa: BLE001 - a broken contestant must not sink the battle
-            with self._lock:
-                c.errors += 1
+                self._save(c)
             return None
         return {
             "id": c.id,
@@ -293,6 +310,7 @@ class Arena:
                     winner.wins += 1
                     loser.losses += 1
             self.votes += 1
+            self._save(a, b)
             reveal = {
                 side: {"label": c.label, "provider": c.provider, "latency_ms": battle[side]["latency_ms"], "check": battle[side]["check"]}
                 for side, c in (("a", a), ("b", b))
@@ -300,4 +318,7 @@ class Arena:
         return {"choice": choice, "reveal": reveal, **self.status()}
 
 
-arena = Arena(parse_models(settings.ARENA_MODELS, settings.ARENA_INCLUDE_TEMPLATE))
+arena = Arena(
+    parse_models(settings.ARENA_MODELS, settings.ARENA_INCLUDE_TEMPLATE),
+    ArenaStore(Path(settings.DATASET_DIR) / "arena.sqlite3"),
+)

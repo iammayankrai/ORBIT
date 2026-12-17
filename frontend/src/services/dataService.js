@@ -4,8 +4,11 @@ import { API_BASE_URL } from './api.js'
 const SLOW = 'The analysis server took too long to respond. It may be waking up — please try again in a moment.'
 const OFFLINE = 'Could not reach the analysis server. Check your connection and try again.'
 
-function httpError(status, detail) {
-  const error = new Error(detail || `Request failed with ${status}`)
+// `reference` is the id the server logged an unexpected failure under; it is
+// shown so the visitor can quote it when reporting the problem.
+function httpError(status, { detail, reference } = {}) {
+  const message = detail || `Request failed with ${status}`
+  const error = new Error(reference ? `${message} (Reference: ${reference})` : message)
   error.status = status
   return error
 }
@@ -17,7 +20,7 @@ async function request(path, { method = 'GET', body, timeoutMs, blob = false }) 
     const res = await fetch(`${API_BASE_URL}${path}`, { method, body, signal: controller.signal })
     if (!res.ok) {
       const data = await res.json().catch(() => ({}))
-      throw httpError(res.status, data.detail)
+      throw httpError(res.status, data)
     }
     if (blob) {
       const data = await res.blob()
@@ -49,7 +52,7 @@ function upload(path, body, { timeoutMs, onProgress }) {
     xhr.onload = () => {
       const data = xhr.response ?? {}
       if (xhr.status >= 200 && xhr.status < 300) resolve(data)
-      else reject(httpError(xhr.status, data.detail))
+      else reject(httpError(xhr.status, data))
     }
     xhr.ontimeout = () => reject(new Error(SLOW))
     xhr.onerror = () => reject(new Error(OFFLINE))

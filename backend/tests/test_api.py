@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 
 from app.config import settings
+from app.schemas.data import AnalyzeResponse, AskResponse
 from app.services.concurrency import AnalysisGate, Busy
 from app.services.dataset_store import DatasetStore, Entry
 from conftest import messy_csv_bytes
@@ -68,6 +69,46 @@ def test_two_users_get_separate_datasets(client):
     assert client.post("/api/data/analyze", data={"dataset_id": b["dataset_id"]}).json()["rows"] == 300
     # The same file uploaded by someone else gets its own id too.
     assert _upload(client, messy_csv_bytes(n=200, total_row=False, duplicates=0), name="a.csv").json()["dataset_id"] != a["dataset_id"]
+
+
+def test_responses_match_their_declared_schemas(client):
+    # /analyze serialises its own JSON (for speed), which skips FastAPI's
+    # response validation - so the contract is checked here instead.
+    upload = _upload(client).json()
+    AnalyzeResponse.model_validate(upload)
+    sample = client.post("/api/data/analyze", data={"use_sample": "true", "sample_id": "sales"}).json()
+    AnalyzeResponse.model_validate(sample)
+    # Nothing is sent that the schema doesn't declare.
+    assert set(upload) <= set(AnalyzeResponse.model_fields)
+    assert set(sample) <= set(AnalyzeResponse.model_fields)
+
+    answer = client.post("/api/data/ask", data={"dataset_id": upload["dataset_id"], "question": "Which region performs best?"}).json()
+    AskResponse.model_validate(answer)
+
+
+def test_every_response_names_its_request_and_a_crash_can_be_traced(monkeypatch, caplog):
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+    from app.services import pipeline
+    from app.utils.security import general_limiter
+
+    general_limiter._hits.clear()
+    with TestClient(app, raise_server_exceptions=False) as client:
+        first = client.get("/api/data/limits").headers["x-request-id"]
+        second = client.get("/api/data/limits", headers={"X-Request-ID": "chosen-by-caller"}).headers["x-request-id"]
+        assert first and second and first != second and second != "chosen-by-caller"
+
+        def crash(_):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(pipeline, "build_analysis", crash)
+        res = client.post("/api/data/analyze", data={"use_sample": "true", "sample_id": "sales"})
+        assert res.status_code == 500
+        reference = res.json()["reference"]
+        assert reference == res.headers["x-request-id"]
+        assert "boom" not in res.text  # the cause stays in the log...
+        assert reference in caplog.text  # ...under the reference the visitor was given
 
 
 def test_samples_limits_and_bad_requests(client):

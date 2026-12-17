@@ -4,6 +4,7 @@ import pytest
 
 from app.services import arena as arena_mod
 from app.services.arena import Arena, ArenaError, Contestant, check_numbers, parse_models
+from app.services.arena_store import ArenaStore
 from app.services.providers.base import AIProvider, ProviderError, build_prompt
 
 
@@ -18,14 +19,14 @@ class Fake(AIProvider):
         return self.text
 
 
-def _arena(*specs):
+def _arena(*specs, ratings=None):
     """specs: (id, text | None for a failing model)."""
     contestants = []
     for cid, text in specs:
         c = Contestant(id=cid, provider="template", model=cid, label=cid.upper())
         c._instance = Fake(text, fail=text is None)
         contestants.append(c)
-    return Arena(contestants)
+    return Arena(contestants, ratings)
 
 
 BUILT = {"intent": "decline_reason", "context": {"change_pct": 17.045, "prior_value": 9.67, "current_value": 11.3, "share": 0.075}, "metrics": [{"label": "Sales, Jan 2025 – Dec 2025", "value": "₹11.3 Cr"}], "basis": "b"}
@@ -104,6 +105,50 @@ def test_a_failing_model_is_replaced_never_faked():
     with pytest.raises(ArenaError) as lonely:
         _arena(("x", "one")).battle(BUILT, "q")
     assert lonely.value.status_code == 503
+
+
+def test_leaderboard_survives_a_restart(tmp_path):
+    path = tmp_path / "state" / "arena.sqlite3"
+    models = (("x", "Sales grew 17%."), ("y", "Sales rose 99%."))
+
+    arena = _arena(*models, ratings=ArenaStore(path))
+    battle = arena.battle(BUILT, "q")
+    arena.vote(battle["battle_id"], "a" if battle["a"]["text"] == "Sales grew 17%." else "b")
+    arena.vote(arena.battle(BUILT, "q")["battle_id"], "tie")
+    before = arena.status()
+    assert before["votes"] == 2 and before["leaderboard"][0]["id"] == "x"
+
+    # A new process: same file, fresh objects.
+    restarted = _arena(*models, ratings=ArenaStore(path))
+    assert restarted.status() == before
+    x = restarted.contestants["x"]
+    assert (x.wins, x.ties, x.battles, x.answers) == (1, 1, 2, 2) and isinstance(x.battles, int)
+    assert x.rating == arena.contestants["x"].rating
+
+    # A model dropped from the configuration is ignored, a new one starts
+    # fresh, and the dropped one's record is still there if it comes back.
+    changed = _arena(("x", "one"), ("z", "two"), ratings=ArenaStore(path))
+    board = {c["id"]: c for c in changed.status()["leaderboard"]}
+    assert set(board) == {"x", "z"} and board["z"]["rating"] == 1000 and board["z"]["battles"] == 0
+    assert _arena(*models, ratings=ArenaStore(path)).contestants["y"].losses == 1
+
+
+def test_a_failing_models_errors_are_saved(tmp_path):
+    path = tmp_path / "arena.sqlite3"
+    arena = _arena(("down", None), ("x", "one"), ("y", "two"), ratings=ArenaStore(path))
+    arena.battle(BUILT, "q")
+    errors = arena.contestants["down"].errors
+    assert errors >= 1
+    assert _arena(("down", None), ("x", "one"), ("y", "two"), ratings=ArenaStore(path)).contestants["down"].errors == errors
+
+
+def test_arena_works_in_memory_when_ratings_cannot_be_saved(tmp_path):
+    blocker = tmp_path / "not-a-directory"
+    blocker.write_text("x")
+    ratings = ArenaStore(blocker / "arena.sqlite3")
+    assert ratings.enabled is False and ratings.load() == ({}, 0)
+    arena = _arena(("x", "one"), ("y", "two"), ratings=ratings)
+    assert arena.vote(arena.battle(BUILT, "q")["battle_id"], "tie")["votes"] == 1
 
 
 def test_api_flow(client, monkeypatch):

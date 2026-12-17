@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import secrets
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -63,7 +64,7 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["GET", "POST"],
     allow_headers=["Content-Type"],
-    expose_headers=["Content-Disposition", "Retry-After", "X-Dataset-Id"],
+    expose_headers=["Content-Disposition", "Retry-After", "X-Dataset-Id", "X-Request-ID"],
 )
 
 
@@ -72,24 +73,34 @@ app.add_middleware(
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 
-@app.middleware("http")
-async def enforce_request_limits(request: Request, call_next):
+def _limit_response(request: Request) -> JSONResponse | None:
     content_length = request.headers.get("content-length")
-    if content_length and int(content_length) > settings.MAX_REQUEST_BODY_BYTES:
+    if content_length and content_length.isdigit() and int(content_length) > settings.MAX_REQUEST_BODY_BYTES:
         return JSONResponse(status_code=413, content={"detail": "Request body too large."})
-
     if not general_limiter.allow(client_identifier(request)):
         return JSONResponse(status_code=429, content={"detail": "Too many requests. Please slow down."})
+    return None
 
-    return await call_next(request)
+
+@app.middleware("http")
+async def enforce_request_limits(request: Request, call_next):
+    # A short id generated here (never taken from the caller) names this
+    # request in the response and in the error log, so a visitor's "it
+    # failed" can be matched to the line that says why.
+    request.state.request_id = secrets.token_hex(6)
+    response = _limit_response(request) or await call_next(request)
+    response.headers["X-Request-ID"] = request.state.request_id
+    return response
 
 
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception):
-    logger.exception("Unhandled error on %s %s", request.method, request.url.path)
+    request_id = getattr(request.state, "request_id", None) or secrets.token_hex(6)
+    logger.exception("Unhandled error on %s %s [request %s]", request.method, request.url.path, request_id)
     return JSONResponse(
         status_code=500,
-        content={"detail": "Something went wrong while analysing your data. Please try again."},
+        content={"detail": "Something went wrong while analysing your data. Please try again.", "reference": request_id},
+        headers={"X-Request-ID": request_id},
     )
 
 
