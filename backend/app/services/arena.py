@@ -15,7 +15,6 @@ leaderboard carries on where it left off.
 from __future__ import annotations
 
 import json
-import os
 import random
 import re
 import secrets
@@ -28,15 +27,15 @@ from typing import Any
 
 from app.config import settings
 from app.services.arena_store import STATS, ArenaStore
-from app.services.providers.base import AIProvider, ProviderError
-from app.services.providers.demo_provider import DemoProvider
+from app.services import providers
+from app.services.providers.base import AIProvider
 
 START_RATING = 1000.0
 K_FACTOR = 24.0
 BATTLE_TTL_SECONDS = 3600
 MAX_OPEN_BATTLES = 500
 CHOICES = ("a", "b", "tie", "both_bad")
-TEMPLATE_ID = "template"
+TEMPLATE_ID = providers.TEMPLATE
 
 
 class ArenaError(Exception):
@@ -65,32 +64,12 @@ class Contestant:
     _instance: AIProvider | None = field(default=None, repr=False)
 
     def available(self) -> bool:
-        if self.provider == "template":
-            return True
-        if self.provider == "gemini":
-            return bool(settings.GEMINI_API_KEY)
-        if self.provider == "anthropic":
-            return bool(settings.ANTHROPIC_API_KEY or os.getenv("ANTHROPIC_AUTH_TOKEN"))
-        # An OpenAI-compatible server may be a local one that needs no key.
-        return bool(settings.OPENAI_API_KEY) or "api.openai.com" not in settings.OPENAI_BASE_URL
+        return providers.is_configured(self.provider)
 
     def instance(self) -> AIProvider:
         if self._instance is None:
-            # Imported lazily so a provider's SDK is only needed when used.
-            if self.provider == "template":
-                self._instance = DemoProvider()
-            elif self.provider == "gemini":
-                from app.services.providers.gemini_provider import GeminiProvider
-
-                self._instance = GeminiProvider(model=self.model, strict=True)
-            elif self.provider == "anthropic":
-                from app.services.providers.anthropic_provider import AnthropicProvider
-
-                self._instance = AnthropicProvider(self.model)
-            else:
-                from app.services.providers.openai_compatible_provider import OpenAICompatibleProvider
-
-                self._instance = OpenAICompatibleProvider(self.model)
+            # Strict: a substitute answer must never be scored as this model's.
+            self._instance = providers.create(self.provider, self.model, strict=True)
         return self._instance
 
     def public(self) -> dict[str, Any]:
@@ -121,14 +100,14 @@ def parse_models(spec: str, include_template: bool) -> list[Contestant]:
         entry, _, label = raw.strip().partition("=")
         provider, _, model = entry.strip().partition(":")
         provider, model = provider.strip().lower(), model.strip()
-        if provider not in ("gemini", "anthropic", "openai") or not model:
+        if provider not in providers.MODEL_PROVIDERS or not model:
             continue
         cid = f"{provider}:{model}"
         if cid not in seen:
             seen.add(cid)
             out.append(Contestant(id=cid, provider=provider, model=model, label=label.strip() or model))
     if include_template:
-        out.append(Contestant(id=TEMPLATE_ID, provider="template", model="template", label="Orbit template (no AI)"))
+        out.append(Contestant(id=TEMPLATE_ID, provider=providers.TEMPLATE, model="template", label="Orbit template (no AI)"))
     return out
 
 

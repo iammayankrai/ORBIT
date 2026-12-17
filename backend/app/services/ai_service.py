@@ -5,21 +5,27 @@ provider is only ever asked to explain numbers already computed here — it
 never invents or recalculates them.
 
     AIService
-      -> DemoProvider   (default, free, deterministic)
-      -> GeminiProvider (when AI_MODE=live and GEMINI_API_KEY is set)
+      -> DemoProvider    (default, free, deterministic)
+      -> a live provider (when AI_MODE=live and AI_PROVIDER is configured;
+                          see services/providers)
+
+If the live provider cannot answer (timeout, quota, refusal), the template
+answers instead, so an outage never breaks Ask AI.
 """
 
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any, Callable
 
 import pandas as pd
 
-from app.config import settings
 from app.services import data_analysis_service as das
-from app.services.providers.base import AIProvider
-from app.services.providers.demo_provider import DemoProvider
+from app.services import providers
+from app.services.providers.base import AIProvider, ProviderError
+
+logger = logging.getLogger("orbit.ai")
 
 _INTENTS: list[tuple[str, re.Pattern]] = [
     ("decline_reason", re.compile(r"declin|drop|fell|fall|decreas|why.*(sale|revenue|profit)|worse|went down", re.I)),
@@ -53,11 +59,11 @@ def _dimension_hint(question: str) -> str | None:
 
 
 def _get_provider() -> AIProvider:
-    if settings.is_live_ai:
-        from app.services.providers.gemini_provider import GeminiProvider  # lazy: avoid requiring the SDK/key in demo mode
-
-        return GeminiProvider()
-    return DemoProvider()
+    live = providers.live()
+    if live is None:
+        return providers.create(providers.TEMPLATE)
+    provider, model = live
+    return providers.create(provider, model)
 
 
 def _primary_measure(schema: das.DatasetSchema) -> das.ColumnInfo | None:
@@ -306,8 +312,12 @@ def ask(df: pd.DataFrame, schema: das.DatasetSchema, question: str) -> dict[str,
 
 def answer(built: dict[str, Any], question: str) -> dict[str, Any]:
     """Phrase `build()`'s result with the configured provider."""
-    provider = _get_provider()
-    answer = provider.explain(intent=built["intent"], question=question, context=built["context"])
+    request = {"intent": built["intent"], "question": question, "context": built["context"]}
+    try:
+        answer = _get_provider().explain(**request)
+    except ProviderError:
+        logger.warning("The live AI provider could not answer; using the template instead.", exc_info=True)
+        answer = providers.create(providers.TEMPLATE).explain(**request)
 
     return {
         "question": question,

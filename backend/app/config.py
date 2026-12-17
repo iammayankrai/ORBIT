@@ -18,6 +18,11 @@ class Settings:
 
     # AI provider
     AI_MODE: str = os.getenv("AI_MODE", "demo")  # "demo" or "live"
+    # Which provider answers Ask AI in live mode: gemini | anthropic | openai
+    # (see services/providers). AI_MODEL is its model id; Gemini falls back
+    # to GEMINI_MODEL when it is blank.
+    AI_PROVIDER: str = os.getenv("AI_PROVIDER", "gemini")
+    AI_MODEL: str = os.getenv("AI_MODEL", "")
     GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")
     GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-1.5-flash")
 
@@ -108,7 +113,10 @@ class Settings:
 
     @property
     def is_live_ai(self) -> bool:
-        return self.AI_MODE.lower() == "live" and bool(self.GEMINI_API_KEY)
+        # Imported here: the provider registry itself reads these settings.
+        from app.services import providers
+
+        return providers.live() is not None
 
 
 @lru_cache

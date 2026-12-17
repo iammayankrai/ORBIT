@@ -124,7 +124,7 @@ The AI provider is swappable without touching any route or service code:
 ```
 AIService
   ├── DemoProvider    (default — deterministic templates, zero cost, zero API key)
-  └── GeminiProvider  (AI_MODE=live — calls Gemini's free tier, falls back to DemoProvider on any failure)
+  └── a live provider (AI_MODE=live — Gemini, Claude or any OpenAI-compatible server via AI_PROVIDER; falls back to DemoProvider on any failure)
 ```
 
 **Frontend**
@@ -222,8 +222,10 @@ python scripts/generate_demo_datasets.py       # Inventory, Procurement, Receiva
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `AI_MODE` | `demo` | `demo` (free, deterministic) or `live` (calls Gemini) |
-| `GEMINI_API_KEY` | — | required for `AI_MODE=live` |
+| `AI_MODE` | `demo` | `demo` (free, deterministic) or `live` (calls `AI_PROVIDER`) |
+| `AI_PROVIDER` | `gemini` | live mode's provider: `gemini`, `anthropic` or `openai` (any OpenAI-compatible server) |
+| `AI_MODEL` | — | live mode's model id; required for `anthropic` and `openai`, Gemini falls back to `GEMINI_MODEL` |
+| `GEMINI_API_KEY` | — | required for `AI_MODE=live` with the default provider |
 | `ARENA_MODELS` | — | arena contestants, `provider:model[=Label]`, comma-separated (see Model arena) |
 | `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `OPENAI_BASE_URL` | — | keys for arena contestants from those providers |
 | `AI_DAILY_LIMIT` | `5` | "Ask Your Data" questions per client per day |
@@ -275,7 +277,7 @@ Two services, both with permanent free tiers and no credit card: **Render** (Fas
 ## Demo Mode / Live AI Mode
 
 - **`AI_MODE=demo`** (default): the analysis engine (KPIs, charts, insights) is always real, computed from the actual uploaded data. "Ask Your Data" answers are phrased with a deterministic template instead of calling an external model. No API key needed.
-- **`AI_MODE=live`**: the same computed numbers are handed to Gemini's free tier to phrase more naturally. If that call fails for any reason (quota, network, invalid key), it transparently falls back to the demo template rather than breaking the response.
+- **`AI_MODE=live`**: the same computed numbers are handed to a model to phrase more naturally — Gemini's free tier by default, or Claude / any OpenAI-compatible server with `AI_PROVIDER` and `AI_MODEL`. If that call fails for any reason (quota, network, invalid key), it transparently falls back to the demo template rather than breaking the response.
 
 This is why the live site can sit on a free-tier host indefinitely without an AI bill.
 

@@ -135,11 +135,10 @@ def test_leaderboard_survives_a_restart(tmp_path):
 
 def test_a_failing_models_errors_are_saved(tmp_path):
     path = tmp_path / "arena.sqlite3"
-    arena = _arena(("down", None), ("x", "one"), ("y", "two"), ratings=ArenaStore(path))
-    arena.battle(BUILT, "q")
-    errors = arena.contestants["down"].errors
-    assert errors >= 1
-    assert _arena(("down", None), ("x", "one"), ("y", "two"), ratings=ArenaStore(path)).contestants["down"].errors == errors
+    # With only two models both are always asked, so the failure is certain.
+    with pytest.raises(ArenaError):
+        _arena(("down", None), ("x", "one"), ratings=ArenaStore(path)).battle(BUILT, "q")
+    assert _arena(("down", None), ("x", "one"), ratings=ArenaStore(path)).contestants["down"].errors == 1
 
 
 def test_arena_works_in_memory_when_ratings_cannot_be_saved(tmp_path):
@@ -200,3 +199,33 @@ def test_claude_provider_is_strict(monkeypatch):
     monkeypatch.setattr(provider._client.messages, "create", unreachable)
     with pytest.raises(ProviderError):
         provider.explain(intent="i", question="q", context={})
+
+
+def test_live_mode_picks_its_provider_and_falls_back_to_the_template(monkeypatch):
+    from app.config import settings
+    from app.services import ai_service, providers
+
+    for name, value in {"AI_MODE": "demo", "AI_PROVIDER": "gemini", "AI_MODEL": "", "GEMINI_API_KEY": "", "ANTHROPIC_API_KEY": ""}.items():
+        monkeypatch.setattr(settings, name, value)
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+    assert providers.live() is None and not settings.is_live_ai
+    monkeypatch.setattr(settings, "AI_MODE", "live")
+    assert providers.live() is None  # live, but no key
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "k")
+    assert providers.live() == ("gemini", settings.GEMINI_MODEL) and settings.is_live_ai
+
+    monkeypatch.setattr(settings, "AI_PROVIDER", "anthropic")
+    assert providers.live() is None
+    monkeypatch.setattr(settings, "ANTHROPIC_API_KEY", "k")
+    assert providers.live() is None  # no model named
+    monkeypatch.setattr(settings, "AI_MODEL", "claude-opus-5-5")
+    assert providers.live() == ("anthropic", "claude-opus-5-5")
+    monkeypatch.setattr(settings, "AI_PROVIDER", "nonsense")
+    assert providers.live() is None
+    with pytest.raises(ValueError):
+        providers.create("nonsense")
+
+    # A live provider that cannot answer never breaks Ask AI.
+    monkeypatch.setattr(ai_service, "_get_provider", lambda: Fake(fail=True))
+    built = {"intent": "fallback", "context": {"rows": 10, "columns": 2, "span_label": None, "measures": [], "dimensions": []}, "metrics": [], "chart": None, "recommendation": None, "basis": "b"}
+    assert ai_service.answer(built, "anything")["answer"]
