@@ -17,11 +17,11 @@ class DemoProvider(AIProvider):
         worst = c.get("worst_mover")
         prior, current = das.format_value(c["prior_value"], c["unit"]), das.format_value(c["current_value"], c["unit"])
         if c["change_pct"] >= 0:
-            sentence = f"Overall {c['measure']} actually grew {c['change_pct']:.1f}% compared with the prior period (from {prior} to {current})."
+            sentence = f"Overall {c['measure']} actually grew {c['change_pct']:.1f}% in {c['current_label']} compared with {c['prior_label']} (from {prior} to {current})."
             if worst and worst["change_pct"] < -3:
                 sentence += f" The one weak spot was {worst['name']} ({worst['dim_noun']}), down {abs(worst['change_pct']):.1f}%."
             return sentence
-        sentence = f"{c['measure']} decreased {abs(c['change_pct']):.1f}% compared with the prior period, from {prior} to {current}."
+        sentence = f"{c['measure']} decreased {abs(c['change_pct']):.1f}% in {c['current_label']} compared with {c['prior_label']}, from {prior} to {current}."
         if worst and worst["change_pct"] < -3:
             sentence += f" The biggest drag was {worst['name']} ({worst['dim_noun']}), down {abs(worst['change_pct']):.1f}%."
         return sentence

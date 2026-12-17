@@ -61,8 +61,7 @@ def _get_provider() -> AIProvider:
 
 
 def _primary_measure(schema: das.DatasetSchema) -> das.ColumnInfo | None:
-    by_role = {m.role: m for m in schema.measures}
-    return by_role.get("revenue") or by_role.get("profit") or by_role.get("quantity") or (schema.measures[0] if schema.measures else None)
+    return das.primary_measure(schema)
 
 
 def _first_dim(schema: das.DatasetSchema, *roles: str) -> das.ColumnInfo | None:
@@ -106,10 +105,12 @@ def _decline_reason(df: pd.DataFrame, schema: das.DatasetSchema, question: str) 
         "prior_value": _scaled(prior, unit),
         "current_value": _scaled(current, unit),
         "worst_mover": worst,
+        "current_label": bounds["current_label"],
+        "prior_label": bounds["prior_label"],
     }
     metrics = [
-        {"label": f"Prior period {primary.name}", "value": das.format_value(context["prior_value"], unit)},
-        {"label": f"Current period {primary.name}", "value": das.format_value(context["current_value"], unit)},
+        {"label": f"{primary.name}, {bounds['prior_label']}", "value": das.format_value(context["prior_value"], unit)},
+        {"label": f"{primary.name}, {bounds['current_label']}", "value": das.format_value(context["current_value"], unit)},
         {"label": "Change", "value": das.format_pct(change_pct, signed=True)},
     ]
     chart = None
@@ -122,8 +123,8 @@ def _decline_reason(df: pd.DataFrame, schema: das.DatasetSchema, question: str) 
             "currentKey": "current",
             "nameKey": "name",
             "changeKey": "change_pct",
-            "priorLabel": "Prior period",
-            "currentLabel": "Current period",
+            "priorLabel": bounds["prior_label"],
+            "currentLabel": bounds["current_label"],
         }
     recommendation = (
         f"Start with {worst['name']} — it's the steepest decliner at {das.format_pct(worst['change_pct'])}."
@@ -132,8 +133,8 @@ def _decline_reason(df: pd.DataFrame, schema: das.DatasetSchema, question: str) 
     )
     dims_used = ", ".join(d.name for d in (geo_dim, cat_dim) if d) or "the available categories"
     basis = (
-        f"Split your data's date range in half and compared {primary.name} in the most recent half "
-        f"against the prior half, broken down by {dims_used}."
+        f"Compared {primary.name} in {bounds['current_label']} with {bounds['prior_label']} - the same periods "
+        f"the dashboard compares by default - broken down by {dims_used}."
     )
 
     return {
@@ -232,7 +233,7 @@ def _investigate(df: pd.DataFrame, schema: das.DatasetSchema, question: str) -> 
         f"Look into {ranked[0]['name']} first — its change is the most statistically unusual in the dataset." if ranked else None
     )
     basis = (
-        f"Compared each {rank_dim.name}'s change between the two halves of your data's date range and flagged "
+        f"Compared each {rank_dim.name}'s change from {bounds['prior_label']} to {bounds['current_label']} and flagged "
         "the ones whose swing is statistically unusual versus the rest."
     )
 
@@ -288,13 +289,23 @@ _HANDLERS: dict[str, Callable[[pd.DataFrame, das.DatasetSchema, str], dict[str, 
 }
 
 
-def ask(df: pd.DataFrame, schema: das.DatasetSchema, question: str) -> dict[str, Any]:
+def build(df: pd.DataFrame, schema: das.DatasetSchema, question: str) -> dict[str, Any]:
+    """Everything about an answer that is computed rather than written: the
+    intent, the numbers (`context`), metrics, chart and basis. A provider
+    then only has to phrase `context` - which is also what lets the model
+    arena hand several models exactly the same facts."""
     intent = detect_intent(question)
     handler = _HANDLERS.get(intent)
     built = handler(df, schema, question) if handler else None
-    if built is None:
-        built = _fallback_context(df, schema)
+    return built if built is not None else _fallback_context(df, schema)
 
+
+def ask(df: pd.DataFrame, schema: das.DatasetSchema, question: str) -> dict[str, Any]:
+    return answer(build(df, schema, question), question)
+
+
+def answer(built: dict[str, Any], question: str) -> dict[str, Any]:
+    """Phrase `build()`'s result with the configured provider."""
     provider = _get_provider()
     answer = provider.explain(intent=built["intent"], question=question, context=built["context"])
 
