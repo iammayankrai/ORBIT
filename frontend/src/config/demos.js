@@ -111,7 +111,7 @@ export const STORIES = [
 export const FAQS = [
   {
     q: 'What files can I upload?',
-    a: 'Excel (.xlsx, .xls) and CSV files up to 8 MB. Orbit detects the date column, the numeric measures and the categories on its own — no setup. Files with more than 60,000 rows are analysed in full for health checks, and the interactive dashboard uses an even sample.',
+    a: 'Excel (.xlsx, .xls) and CSV files up to 25 MB and 300,000 rows. Orbit finds the header row, the right sheet, the date column, the measures and the categories on its own — no setup. Every row is used for the quality checks and the KPIs. Above 60,000 rows the data reaches the dashboard summarised by day and category, so every figure stays exact under any filter; only files with very many category combinations fall back to a sample, and then the dashboard says its figures are estimates.',
   },
   {
     q: 'Is my data stored?',

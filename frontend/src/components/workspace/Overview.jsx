@@ -6,6 +6,7 @@ import { AlertTriangle, CheckCircle2, Info, TrendingDown, TrendingUp } from 'luc
 import {
   allowedGrains,
   autoGrain,
+  changesInPoints,
   compare,
   crossTabMonthly,
   effectiveRange,
@@ -14,6 +15,7 @@ import {
   lowerIsBetter,
   makeMask,
   priorWindow,
+  rangeLabel,
   rankedDimensions,
   realMeasures,
   timeSeries,
@@ -24,6 +26,7 @@ import { Card, CardHeader, DeltaPill, Eyebrow, Segmented, Select, Sparkline } fr
 import { DonutChart, Heatmap, RankedBars, TrendChart } from './charts.jsx'
 
 const ROLE_ORDER = ['revenue', 'profit', 'cost', 'quantity']
+const AGG_NOTE = { sum: 'Total', avg: 'Average', snapshot: 'Latest snapshot', ratio: 'Ratio of totals' }
 
 function orderedMeasures(cube, primary) {
   const real = realMeasures(cube)
@@ -42,13 +45,20 @@ function orderedMeasures(cube, primary) {
 function useKpiCards(cube, filters, primary) {
   return useMemo(() => {
     const mask = makeMask(cube, filters)
+    const range = effectiveRange(cube, filters)
     const grain = hasDates(cube) ? (allowedGrains(cube).includes('month') ? 'month' : autoGrain(cube, null)) : null
-    const spark = (m) => (grain ? timeSeries(cube, mask, m, grain).map((p) => p.value) : [])
+    // Partial months at either end would draw a false cliff; leave them out.
+    const spark = (m) => {
+      if (!grain) return []
+      const pts = timeSeries(cube, mask, m, grain, range)
+      const full = pts.filter((p) => !p.partial)
+      return (full.length >= 2 ? full : pts).map((p) => p.value)
+    }
     const list = orderedMeasures(cube, primary)
     const cards = []
     for (const m of list) {
       const c = compare(cube, filters, m)
-      cards.push({ key: m.name, measure: m, value: c.current, prior: c.prior, delta: c.delta, spark: spark(m), unit: m.unit })
+      cards.push({ key: m.name, measure: m, value: c.current, prior: c.prior, delta: c.delta, points: c.points, priorRange: c.priorRange, spark: spark(m), unit: m.unit })
       const rev = list.find((x) => x.role === 'revenue')
       const prof = list.find((x) => x.role === 'profit')
       if (m === prof && rev && prof) {
@@ -63,8 +73,8 @@ function useKpiCards(cube, filters, primary) {
           label: 'Margin',
           value: ratio(cp.current, cr.current),
           prior: cp.prior != null && cr.prior ? ratio(cp.prior, cr.prior) : null,
-          delta: cp.prior != null && cr.prior ? ratio(cp.current, cr.current) - ratio(cp.prior, cr.prior) : null,
-          deltaIsPoints: true,
+          points: cp.prior != null && cr.prior ? ratio(cp.current, cr.current) - ratio(cp.prior, cr.prior) : null,
+          priorRange: cr.priorRange,
           spark: ps.map((v, i) => ratio(v, rs[i])),
           unit: 'pct',
         })
@@ -99,16 +109,7 @@ export function KpiStrip({ cube, filters, measure, primary, onSelect }) {
           >
             <div className="flex items-start justify-between gap-2">
               <Eyebrow className="truncate !text-[10.5px]">{name}</Eyebrow>
-              {c.deltaIsPoints ? (
-                c.delta != null && (
-                  <span className={`inline-flex rounded-full px-2 py-0.5 text-[11.5px] font-semibold tabular ${c.delta >= 0 ? 'bg-positive/10 text-positive' : 'bg-negative/10 text-negative'}`}>
-                    {c.delta >= 0 ? '+' : ''}
-                    {c.delta.toFixed(1)} pts
-                  </span>
-                )
-              ) : (
-                <DeltaPill delta={c.delta} lowerBetter={!c.derived && lowerIsBetter(c.measure)} />
-              )}
+              <DeltaPill delta={c.delta} points={c.points} lowerBetter={!c.derived && lowerIsBetter(c.measure)} title={c.priorRange ? `Compared with ${rangeLabel(c.priorRange)}` : undefined} />
             </div>
             <p className="mt-2 text-[26px] font-semibold leading-none tracking-tight text-ink tabular">
               <AnimatedValue value={c.value} unit={c.unit} />
@@ -116,7 +117,9 @@ export function KpiStrip({ cube, filters, measure, primary, onSelect }) {
             <div className="mt-3 -mb-1">
               <Sparkline values={c.spark} color={active ? 'var(--accent)' : 'var(--ink-faint)'} />
             </div>
-            <p className="mt-1.5 truncate text-[11.5px] text-ink-faint">{c.prior != null ? `vs ${fmtValue(c.prior, c.unit)} previous period` : c.measure?.agg === 'avg' ? 'Average' : c.measure?.agg === 'snapshot' ? 'Latest snapshot' : 'Total'}</p>
+            <p className="mt-1.5 truncate text-[11.5px] text-ink-faint" title={c.priorRange ? `${fmtValue(c.prior, c.unit)} in ${rangeLabel(c.priorRange)}` : undefined}>
+              {c.prior != null ? `vs ${fmtValue(c.prior, c.unit)} · ${rangeLabel(c.priorRange)}` : AGG_NOTE[c.derived ? 'ratio' : c.measure.agg] ?? 'Total'}
+            </p>
           </motion.button>
         )
       })}
@@ -142,19 +145,20 @@ export function TrendCard({ cube, filters, measure, measures, onMeasure, userGra
   const grains = allowedGrains(cube)
   const grain = userGrain && grains.includes(userGrain) ? userGrain : autoGrain(cube, range)
 
-  const { data, hasPrior } = useMemo(() => {
-    const cur = timeSeries(cube, makeMask(cube, filters), measure, grain)
+  const { data, hasPrior, priorRange } = useMemo(() => {
+    const cur = timeSeries(cube, makeMask(cube, filters), measure, grain, range)
     const pw = priorWindow(cube, filters)
     const prior = pw && pw.coverage >= 0.9 ? timeSeries(cube, makeMask(cube, filters, { range: pw.range }), measure, grain) : []
-    const rows = cur.map((p, i) => ({ label: p.label, value: p.value, prior: prior[i]?.value ?? null, priorLabel: prior[i]?.label ?? null }))
-    return { data: rows, hasPrior: prior.length > 0 }
-  }, [cube, filters, measure, grain])
+    const rows = cur.map((p, i) => ({ label: p.label, value: p.value, partial: p.partial, prior: prior[i]?.value ?? null, priorLabel: prior[i]?.label ?? null }))
+    return { data: rows, hasPrior: prior.length > 0, priorRange: pw?.range ?? null }
+  }, [cube, filters, measure, grain, range])
+  const partialCount = data.filter((p) => p.partial).length
 
   return (
     <Card delay={0.22} className="p-5">
       <CardHeader
         title={`${measure.name} over time`}
-        sub={range ? `${fmtDay(range[0])} → ${fmtDay(range[1])} · by ${GRAIN_LABEL[grain]?.toLowerCase() ?? grain}` : 'No date column detected'}
+        sub={range ? `${fmtDay(range[0])} → ${fmtDay(range[1])} · by ${GRAIN_LABEL[grain]?.toLowerCase() ?? grain}${partialCount ? ` · dashed = partial ${GRAIN_LABEL[grain]?.toLowerCase() ?? grain}` : ''}` : 'No date column detected'}
         right={
           <>
             <Select label="Measure" value={measure.name} onChange={onMeasure} options={measures.map((m) => ({ value: m.name, label: m.name }))} />
@@ -171,7 +175,7 @@ export function TrendCard({ cube, filters, measure, measures, onMeasure, userGra
           {hasPrior && (
             <label className="mt-1 inline-flex cursor-pointer items-center gap-2 text-[12px] text-ink-faint">
               <input type="checkbox" checked={showPrior} onChange={(e) => setShowPrior(e.target.checked)} className="h-3.5 w-3.5 accent-[var(--accent)]" />
-              Compare with the previous period
+              Compare with {rangeLabel(priorRange)}
             </label>
           )}
         </>
@@ -264,21 +268,24 @@ export function MoversCard({ cube, filters, measure, initialDim }) {
     const before = new Map(groupBy(cube, makeMask(cube, filters, { range: pw.range }), dim, measure).map((g) => [g.code, g.value]))
     const rows = cur.map((g) => ({ ...g, before: before.get(g.code) ?? 0, diff: g.value - (before.get(g.code) ?? 0) })).filter((g) => g.before !== 0 || g.value !== 0)
     rows.sort((a, b) => b.diff - a.diff)
-    return { up: rows.filter((r) => r.diff > 0).slice(0, 4), down: rows.filter((r) => r.diff < 0).slice(-4).reverse() }
+    return { up: rows.filter((r) => r.diff > 0).slice(0, 4), down: rows.filter((r) => r.diff < 0).slice(-4).reverse(), range: pw.range }
   }, [cube, filters, dim, measure])
 
   const renderRow = (r) => {
     const pct = r.before ? (r.diff / Math.abs(r.before)) * 100 : null
+    const pts = changesInPoints(measure) ? r.diff * (measure.unit === 'frac' ? 100 : 1) : null
     return (
       <li key={r.code} className="flex items-center gap-2 py-1.5">
         <span className="min-w-0 flex-1 truncate text-[12.5px] text-ink-soft" title={r.name}>
           {r.name}
         </span>
-        <span className="whitespace-nowrap text-[12px] font-semibold text-ink tabular">
-          {r.diff > 0 ? '+' : '−'}
-          {fmtValue(Math.abs(r.diff), measure.unit)}
-        </span>
-        <DeltaPill delta={pct} lowerBetter={lowerIsBetter(measure)} />
+        {pts == null && (
+          <span className="whitespace-nowrap text-[12px] font-semibold text-ink tabular">
+            {r.diff > 0 ? '+' : '−'}
+            {fmtValue(Math.abs(r.diff), measure.unit)}
+          </span>
+        )}
+        <DeltaPill delta={pct} points={pts} lowerBetter={lowerIsBetter(measure)} />
       </li>
     )
   }
@@ -287,7 +294,7 @@ export function MoversCard({ cube, filters, measure, initialDim }) {
     <Card delay={0.5} className="p-5">
       <CardHeader
         title="Biggest movers"
-        sub={`${measure.name} by ${dim.name}, vs previous period`}
+        sub={`${measure.name} by ${dim.name}, vs ${movers ? rangeLabel(movers.range) : 'previous period'}`}
         right={cube.dimensions.length > 1 && <Select label="Dimension" value={dim.name} onChange={setDimName} options={cube.dimensions.map((d) => ({ value: d.name, label: d.name }))} />}
       />
       {movers ? (

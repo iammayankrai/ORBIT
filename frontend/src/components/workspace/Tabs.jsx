@@ -10,17 +10,18 @@ import {
   makeMask,
   maskedIndexes,
   matrix,
+  rangeLabel,
   aggregate,
   realMeasures,
+  rowsIn,
   timeSeries,
   timeSeriesBy,
   toCsv,
   rankedDimensions,
 } from '../../lib/cube.js'
-import { fmtDay, fmtInt, fmtPct, fmtValue } from '../../lib/fmt.js'
+import { fmtDay, fmtInt, fmtValue } from '../../lib/fmt.js'
 import AIChat from '../ai/AIChat.jsx'
 import { Card, CardHeader, DeltaPill, Eyebrow, Select } from '../ui/primitives.jsx'
-import { HealthRing } from './Overview.jsx'
 import { MiniTrend, MultiTrendChart, seriesColor } from './charts.jsx'
 
 // -------------------------------------------------------------------------
@@ -37,7 +38,12 @@ export function TrendsTab({ cube, filters, measure, setMeasure }) {
   const multi = useMemo(() => (dim && hasDates(cube) ? timeSeriesBy(cube, makeMask(cube, filters), measure, dim, grain, 5) : null), [cube, filters, measure, dim, grain])
   const minis = useMemo(() => {
     const mask = makeMask(cube, filters)
-    return measures.map((m) => ({ m, ...compare(cube, filters, m), series: timeSeries(cube, mask, m, grain) }))
+    const range = effectiveRange(cube, filters)
+    return measures.map((m) => {
+      const pts = timeSeries(cube, mask, m, grain, range)
+      const full = pts.filter((p) => !p.partial)
+      return { m, ...compare(cube, filters, m), series: full.length >= 2 ? full : pts }
+    })
   }, [cube, filters, grain]) // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!hasDates(cube)) {
@@ -79,7 +85,7 @@ export function TrendsTab({ cube, filters, measure, setMeasure }) {
       <div>
         <Eyebrow className="mb-3">Every measure at a glance</Eyebrow>
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          {minis.map(({ m, current, delta, series }) => (
+          {minis.map(({ m, current, delta, points, priorRange, series }) => (
             <button
               key={m.name}
               type="button"
@@ -92,7 +98,7 @@ export function TrendsTab({ cube, filters, measure, setMeasure }) {
                   <p className="truncate text-[12.5px] text-ink-faint">{m.name}</p>
                   <p className="mt-0.5 text-[20px] font-semibold text-ink tabular">{fmtValue(current, m.unit)}</p>
                 </div>
-                <DeltaPill delta={delta} lowerBetter={lowerIsBetter(m)} />
+                <DeltaPill delta={delta} points={points} lowerBetter={lowerIsBetter(m)} title={priorRange ? `Compared with ${rangeLabel(priorRange)}` : undefined} />
               </div>
               <MiniTrend data={series} color={m === measure ? 'var(--accent)' : 'var(--ink-faint)'} />
             </button>
@@ -217,14 +223,14 @@ export function DataTab({ cube, filters, label }) {
     const base = maskedIndexes(makeMask(cube, filters))
     if (!dq) return base
     const needle = dq.toLowerCase()
-    const textCols = cols.filter((c) => c.kind === 'dimension' || c.kind === 'id' || c.kind === 'text')
+    const textCols = cols.filter((c) => c.kind === 'dimension' || c.kind === 'id' || c.kind === 'text' || c.kind === 'date2')
     return base.filter((i) => textCols.some((c) => String(c.get(i) ?? '').toLowerCase().includes(needle)))
   }, [cube, filters, dq, cols])
 
   const sorted = useMemo(() => {
     if (!sort) return indexes
     const get = cols[sort.i].get
-    const num = cols[sort.i].kind === 'measure' || cols[sort.i].kind === 'date'
+    const num = cols[sort.i].kind === 'measure' || cols[sort.i].kind === 'date' || cols[sort.i].kind === 'weight'
     return [...indexes].sort((a, b) => {
       const x = get(a)
       const y = get(b)
@@ -242,7 +248,7 @@ export function DataTab({ cube, filters, label }) {
     const blob = new Blob([toCsv(cube, sorted)], { type: 'text/csv;charset=utf-8' })
     const a = document.createElement('a')
     a.href = URL.createObjectURL(blob)
-    a.download = `${label.replace(/\.[^.]+$/, '')}-filtered.csv`
+    a.download = `${label.replace(/\.[^.]+$/, '')}-${cube.summarised ? 'summary' : 'filtered'}.csv`
     a.click()
     URL.revokeObjectURL(a.href)
   }
@@ -251,6 +257,7 @@ export function DataTab({ cube, filters, label }) {
     const v = c.get(i)
     if (v == null) return <span className="text-ink-faint">—</span>
     if (c.kind === 'date') return fmtDay(v)
+    if (c.kind === 'weight') return NUM.format(v)
     if (c.kind === 'measure') return c.unit === 'pct' ? `${NUM.format(v)}%` : c.unit === 'frac' ? `${NUM.format(v * 100)}%` : NUM.format(v)
     return String(v)
   }
@@ -258,8 +265,12 @@ export function DataTab({ cube, filters, label }) {
   return (
     <Card className="p-5">
       <CardHeader
-        title="Underlying rows"
-        sub={`${fmtInt(sorted.length)} rows match the current filters`}
+        title={cube.summarised ? 'Summarised rows' : 'Underlying rows'}
+        sub={
+          cube.summarised
+            ? `${fmtInt(sorted.length)} lines (one per day and category combination) cover the ${fmtInt(rowsIn(cube, makeMask(cube, filters)))} matching rows · download the cleaned CSV from the Quality tab for every row`
+            : `${fmtInt(sorted.length)} rows match the current filters${cube.sampled ? ` · a random sample of the file's ${fmtInt(cube.totalRows)} rows` : ''}`
+        }
         right={
           <>
             <label className="flex items-center gap-1.5 rounded-full border border-line bg-card-alt px-2.5 py-1">
@@ -277,7 +288,7 @@ export function DataTab({ cube, filters, label }) {
           <thead className="sticky top-0 z-10 bg-card-alt">
             <tr>
               {cols.map((c, i) => (
-                <th key={c.name} className={`whitespace-nowrap px-3 py-2 ${c.kind === 'measure' ? 'text-right' : 'text-left'}`}>
+                <th key={c.name} className={`whitespace-nowrap px-3 py-2 ${c.kind === 'measure' || c.kind === 'weight' ? 'text-right' : 'text-left'}`}>
                   <button type="button" onClick={() => { setSort((s) => (s?.i === i ? { i, dir: -s.dir } : { i, dir: 1 })); setPage(0) }} className="inline-flex items-center gap-1 font-semibold text-ink-soft hover:text-ink">
                     {c.name}
                     {sort?.i === i && (sort.dir === 1 ? <ArrowUp size={12} aria-hidden="true" /> : <ArrowDown size={12} aria-hidden="true" />)}
@@ -290,7 +301,7 @@ export function DataTab({ cube, filters, label }) {
             {slice.map((i) => (
               <tr key={i} className="border-t border-line hover:bg-card-alt/60">
                 {cols.map((c) => (
-                  <td key={c.name} className={`max-w-[240px] truncate whitespace-nowrap px-3 py-1.5 text-ink ${c.kind === 'measure' ? 'text-right tabular' : ''}`}>
+                  <td key={c.name} className={`max-w-[240px] truncate whitespace-nowrap px-3 py-1.5 text-ink ${c.kind === 'measure' || c.kind === 'weight' ? 'text-right tabular' : ''}`}>
                     {cell(c, i)}
                   </td>
                 ))}
@@ -327,123 +338,25 @@ export function DataTab({ cube, filters, label }) {
 }
 
 // -------------------------------------------------------------------------
-// Data quality
-// -------------------------------------------------------------------------
-
-const KIND_LABEL = { date: 'Date', measure: 'Measure', dimension: 'Dimension', id: 'Identifier', text: 'Text' }
-
-function ColumnCard({ p, unit }) {
-  const fmt = (v) => fmtValue(v, unit ?? 'number')
-  const maxHist = Math.max(...(p.hist ?? [1]), 1)
-  const maxTop = Math.max(...(p.top ?? []).map((t) => t.count), 1)
-  return (
-    <Card className="p-4">
-      <div className="flex items-start justify-between gap-2">
-        <p className="min-w-0 truncate text-[13.5px] font-semibold text-ink" title={p.name}>
-          {p.name}
-        </p>
-        <span className="shrink-0 rounded-full border border-line px-2 py-0.5 text-[10.5px] font-medium text-ink-faint">{KIND_LABEL[p.kind] ?? p.kind}</span>
-      </div>
-      <div className="mt-3">
-        <div className="mb-1 flex justify-between text-[11.5px] text-ink-faint">
-          <span>Complete</span>
-          <span className="tabular">{fmtPct(100 - p.missing_pct)}</span>
-        </div>
-        <div className="h-1.5 overflow-hidden rounded-full bg-card-alt">
-          <div className="h-full rounded-full" style={{ width: `${100 - p.missing_pct}%`, background: p.missing_pct > 10 ? 'var(--warning)' : 'var(--positive)' }} />
-        </div>
-      </div>
-      <p className="mt-2 text-[11.5px] text-ink-faint">
-        <span className="tabular">{fmtInt(p.distinct)}</span> distinct values
-      </p>
-
-      {p.kind === 'measure' && p.hist && (
-        <>
-          <div className="mt-3 flex h-12 items-end gap-[2px]" aria-hidden="true">
-            {p.hist.map((h, i) => (
-              <span key={i} className="flex-1 rounded-t-[2px] bg-accent/70" style={{ height: `${Math.max((h / maxHist) * 100, 3)}%` }} />
-            ))}
-          </div>
-          <dl className="mt-2 grid grid-cols-4 gap-1 text-[11px]">
-            {[['Min', p.min], ['Median', p.median], ['Mean', p.mean], ['Max', p.max]].map(([k, v]) => (
-              <div key={k}>
-                <dt className="text-ink-faint">{k}</dt>
-                <dd className="truncate font-medium text-ink tabular" title={String(v)}>{fmt(v)}</dd>
-              </div>
-            ))}
-          </dl>
-        </>
-      )}
-      {p.kind === 'date' && p.min && (
-        <p className="mt-3 text-[12px] text-ink-soft">
-          {p.min} → {p.max}
-        </p>
-      )}
-      {p.top && (
-        <ul className="mt-3 flex flex-col gap-1.5">
-          {p.top.map((t) => (
-            <li key={t.value} className="grid grid-cols-[minmax(0,1fr)_60px_auto] items-center gap-2 text-[11.5px]">
-              <span className="truncate text-ink-soft" title={t.value}>{t.value}</span>
-              <span className="h-1.5 overflow-hidden rounded-full bg-card-alt">
-                <span className="block h-full rounded-full bg-accent/70" style={{ width: `${(t.count / maxTop) * 100}%` }} />
-              </span>
-              <span className="text-ink-faint tabular">{fmtInt(t.count)}</span>
-            </li>
-          ))}
-        </ul>
-      )}
-    </Card>
-  )
-}
-
-export function QualityTab({ cube, analysis }) {
-  const h = analysis.health
-  const unitOf = (name) => cube.measures.find((m) => m.name === name)?.unit
-  return (
-    <div className="flex flex-col gap-5">
-      <Card className="p-5">
-        <div className="flex flex-wrap items-center gap-6">
-          <HealthRing score={h.score} size={96} />
-          <div className="min-w-[220px] flex-1">
-            <h3 className="text-[16px] font-semibold tracking-tight text-ink">Data health: {h.score >= 85 ? 'strong' : h.score >= 65 ? 'fair' : 'needs attention'}</h3>
-            <p className="mt-1 max-w-xl text-[13px] leading-relaxed text-ink-soft">
-              Scored from completeness, duplicate rows and unusual values across the whole file{h.date_span_label ? ` — ${h.date_span_label}` : ''}. Column detail is below.
-            </p>
-          </div>
-          <dl className="grid grid-cols-2 gap-x-8 gap-y-2 text-[13px] sm:grid-cols-4">
-            {[['Rows', fmtInt(h.rows_analyzed)], ['Columns', fmtInt(h.columns_detected)], ['Missing', fmtPct(h.missing_pct)], ['Anomalies', fmtInt(h.anomaly_count)]].map(([k, v]) => (
-              <div key={k}>
-                <dt className="text-[11.5px] text-ink-faint">{k}</dt>
-                <dd className="font-semibold text-ink tabular">{v}</dd>
-              </div>
-            ))}
-          </dl>
-        </div>
-      </Card>
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-        {cube.profile.map((p) => (
-          <ColumnCard key={p.name} p={p} unit={unitOf(p.name)} />
-        ))}
-      </div>
-    </div>
-  )
-}
-
-// -------------------------------------------------------------------------
 // Ask
 // -------------------------------------------------------------------------
 
 const plural = (w) => (/s$/.test(w) ? w : /y$/.test(w) ? `${w.slice(0, -1)}ies` : `${w}s`)
 
-export function AskTab({ cube, source, measure }) {
+// Starter questions phrased for this dataset's own columns.
+export function suggestedQuestions(cube, measure) {
   const dims = rankedDimensions(cube)
-  const questions = [
+  return [
     dims[0] && `Which ${dims[0].name.toLowerCase()} performs best?`,
     dims[1] && `What are my top ${plural(dims[1].name.toLowerCase())}?`,
     `Why did ${measure.name.toLowerCase()} change?`,
     'Show unusual trends',
     'What should I investigate?',
   ].filter(Boolean)
+}
+
+export function AskTab({ cube, source, measure }) {
+  const questions = suggestedQuestions(cube, measure)
   return (
     <Card className="mx-auto max-w-3xl p-5 sm:p-7">
       <AIChat datasetSource={source} title="Ask your data anything" questions={questions} />
