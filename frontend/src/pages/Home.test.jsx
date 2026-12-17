@@ -33,10 +33,23 @@ class InstantObserver {
   disconnect() {}
 }
 
+// Not in jsdom; every browser the site supports has it.
+class InstantResizeObserver {
+  constructor(callback) {
+    this.callback = callback
+  }
+  observe(target) {
+    this.callback([{ target }], this)
+  }
+  unobserve() {}
+  disconnect() {}
+}
+
 let errors
 beforeEach(() => {
   vi.useFakeTimers()
   vi.stubGlobal('IntersectionObserver', InstantObserver)
+  vi.stubGlobal('ResizeObserver', InstantResizeObserver)
   vi.stubGlobal('matchMedia', (query) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }))
   vi.stubGlobal('fetch', () => Promise.resolve({ ok: true, json: async () => ({}), headers: { get: () => null } }))
   window.scrollTo = vi.fn()
@@ -88,6 +101,27 @@ describe('landing page', () => {
     // All eleven services are offered, and all six dashboards.
     for (const s of SERVICES) expect(section('services').getByRole('button', { name: s.short })).toBeTruthy()
     expect(document.querySelectorAll('a[href^="/dashboard?demo="]').length).toBeGreaterThanOrEqual(6)
+  })
+
+  it('menu button: opens the section links, closes on a pick and on Escape', async () => {
+    await mount()
+    const button = screen.getByRole('button', { name: 'Open menu' })
+    expect(button.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(button)
+    await tick(50)
+    const menu = screen.getByRole('navigation', { name: 'Sections' })
+    const links = within(menu).getAllByRole('link')
+    expect(links.map((a) => a.getAttribute('href'))).toEqual(['/#services', '/#lab', '/#demos', '/#process', '/#work', '/#faq'])
+    fireEvent.click(within(menu).getByRole('link', { name: 'Live demos' }))
+    await tick(400)
+    expect(screen.queryByRole('navigation', { name: 'Sections' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open menu' }))
+    await tick(50)
+    expect(screen.getByRole('button', { name: 'Close menu' }).getAttribute('aria-expanded')).toBe('true')
+    fireEvent.keyDown(window, { key: 'Escape' })
+    await tick(400)
+    expect(screen.queryByRole('navigation', { name: 'Sections' })).toBeNull()
   })
 
   it('walks through the services by itself until one is picked', async () => {

@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { motion } from 'framer-motion'
 import { ArrowUpRight } from 'lucide-react'
@@ -25,9 +26,31 @@ function Wordmark({ text }) {
   )
 }
 
+// The footer is "revealed" from behind the page (sticky under <main>) only
+// when it fits in the window: a footer taller than the screen would keep its
+// top rows - the links - behind the page for good.
+function useFitsWindow(ref) {
+  const [fits, setFits] = useState(false)
+  useEffect(() => {
+    const el = ref.current
+    const check = () => setFits(el.offsetHeight <= window.innerHeight)
+    // A ResizeObserver reports once as soon as it starts observing.
+    const observer = new ResizeObserver(check)
+    observer.observe(el)
+    window.addEventListener('resize', check)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', check)
+    }
+  }, [ref])
+  return fits
+}
+
 export default function Footer() {
+  const ref = useRef(null)
+  const reveal = useFitsWindow(ref)
   return (
-    <footer className="relative overflow-hidden border-t border-line bg-card md:sticky md:bottom-0 md:z-0">
+    <footer ref={ref} data-reveal={reveal} className={`relative overflow-hidden border-t border-line bg-card ${reveal ? 'md:sticky md:bottom-0 md:z-0' : ''}`}>
       <div className="mx-auto max-w-7xl px-5 pb-10 pt-16 sm:px-8">
         <RevealGroup className="grid gap-12 sm:grid-cols-2 lg:grid-cols-[1.3fr_1.2fr_1fr_1fr]" stagger={0.08}>
           <RevealItem y={28} scale={1}>
@@ -39,11 +62,11 @@ export default function Footer() {
           </RevealItem>
           <RevealItem y={28} scale={1}>
             <h3 className="eyebrow mb-4">Services</h3>
-            <ul className="flex flex-col gap-2.5">
+            <ul className="grid grid-cols-2 gap-x-4 gap-y-2.5">
               {SERVICES.map((s) => (
                 <li key={s.id}>
-                  <Link to="/#services" className="inline-block text-[14px] text-ink-soft transition-[color,transform] duration-300 hover:translate-x-1 hover:text-ink">
-                    {s.title}
+                  <Link to="/#services" title={s.title} className="inline-block text-[14px] text-ink-soft transition-[color,transform] duration-300 hover:translate-x-1 hover:text-ink">
+                    {s.short}
                   </Link>
                 </li>
               ))}

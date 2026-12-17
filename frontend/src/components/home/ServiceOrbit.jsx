@@ -23,12 +23,14 @@ export function ServiceOrbit({ selected, onSelect }) {
       <div aria-hidden="true" className="absolute inset-[18%] rounded-full blur-3xl transition-colors duration-700" style={{ background: `color-mix(in srgb, ${current.color} 22%, transparent)` }} />
 
       {RINGS.map((items, ring) => (
-        <div key={ring} className="svc-ring absolute rounded-full border border-line-strong/70" style={{ inset: `${50 - RADIUS[ring]}%`, '--d': ring ? '150s' : '110s', '--dir': ring ? 'reverse' : 'normal' }}>
+        // The rings are drawing only: the outer one would otherwise sit on top
+        // of the inner ring's planets and swallow their clicks.
+        <div key={ring} className="svc-ring pointer-events-none absolute rounded-full border border-line-strong/70" style={{ inset: `${50 - RADIUS[ring]}%`, '--d': ring ? '150s' : '110s', '--dir': ring ? 'reverse' : 'normal' }}>
           {items.map((s, i) => {
             const angle = (i / items.length) * Math.PI * 2 + ring * 0.5
             const on = s.id === current.id
             return (
-              <div key={s.id} className="absolute -translate-x-1/2 -translate-y-1/2" style={{ left: `${50 + 50 * Math.cos(angle)}%`, top: `${50 + 50 * Math.sin(angle)}%`, zIndex: on ? 2 : 1 }}>
+              <div key={s.id} className="pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2" style={{ left: `${50 + 50 * Math.cos(angle)}%`, top: `${50 + 50 * Math.sin(angle)}%`, zIndex: on ? 2 : 1 }}>
                 <button
                   type="button"
                   aria-pressed={on}

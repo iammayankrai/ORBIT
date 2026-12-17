@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
-import { motion, useMotionValueEvent, useScroll } from 'framer-motion'
+import { AnimatePresence, motion, useMotionValueEvent, useScroll } from 'framer-motion'
+import { Menu, X } from 'lucide-react'
 import Button from '../ui/Button.jsx'
 import Logo from './Logo.jsx'
 import ThemeToggle from './ThemeToggle.jsx'
@@ -49,15 +50,27 @@ export default function Navbar() {
   const { scrollY } = useScroll()
   const [hidden, setHidden] = useState(false)
   const [scrolled, setScrolled] = useState(false)
+  // The section links, on screens too narrow to show them in the bar.
+  const [menu, setMenu] = useState(false)
   const active = useActiveSection()
   const home = pathname === '/'
+
+  useEffect(() => {
+    if (!menu) return undefined
+    const onKey = (e) => e.key === 'Escape' && setMenu(false)
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [menu])
 
   // Tuck away while reading downward, come back the moment the user scrolls up.
   useMotionValueEvent(scrollY, 'change', (y) => {
     const prev = scrollY.getPrevious() ?? 0
     setScrolled(y > 24)
     if (y < 140) setHidden(false)
-    else if (y > prev + 4) setHidden(true)
+    else if (y > prev + 4) {
+      setHidden(true)
+      setMenu(false)
+    }
     else if (y < prev - 4) setHidden(false)
   })
 
@@ -65,7 +78,7 @@ export default function Navbar() {
     <motion.header
       className={`glass fixed inset-x-0 top-0 z-50 h-[60px] border-b transition-[border-color] duration-500 ${scrolled ? 'border-line' : 'border-transparent'}`}
       initial={{ y: '-100%' }}
-      animate={{ y: !heroReady ? '-100%' : hidden ? '-100%' : 0 }}
+      animate={{ y: !heroReady ? '-100%' : hidden && !menu ? '-100%' : 0 }}
       transition={{ duration: 0.7, ease: EASE_OUT }}
     >
       {home && <ScrollProgress />}
@@ -91,8 +104,41 @@ export default function Navbar() {
               Start a project
             </Button>
           </Magnetic>
+          <button
+            type="button"
+            aria-label={menu ? 'Close menu' : 'Open menu'}
+            aria-expanded={menu}
+            aria-controls="nav-menu"
+            onClick={() => setMenu((m) => !m)}
+            className="flex h-9 w-9 items-center justify-center rounded-full border border-line text-ink-soft transition-colors hover:border-line-strong hover:text-ink lg:hidden"
+          >
+            {menu ? <X size={17} aria-hidden="true" /> : <Menu size={17} aria-hidden="true" />}
+          </button>
         </div>
       </div>
+      <AnimatePresence>
+        {menu && (
+          <motion.nav
+            id="nav-menu"
+            aria-label="Sections"
+            initial={{ opacity: 0, y: -8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -8 }}
+            transition={{ duration: 0.25, ease: EASE_OUT }}
+            className="absolute inset-x-0 top-full border-b border-line bg-paper shadow-lift lg:hidden"
+          >
+            <ul className="mx-auto flex max-w-7xl flex-col px-5 py-2 sm:px-8">
+              {LINKS.map((l) => (
+                <li key={l.id} className="border-b border-line last:border-b-0">
+                  <Link to={`/#${l.id}`} onClick={() => setMenu(false)} className={`block py-3 text-[16px] font-medium ${home && active === l.id ? 'text-ink' : 'text-ink-soft hover:text-ink'}`}>
+                    {l.label}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </motion.nav>
+        )}
+      </AnimatePresence>
     </motion.header>
   )
 }

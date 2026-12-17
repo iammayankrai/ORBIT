@@ -26,8 +26,12 @@ export function botReply(message) {
   const lower = text.toLowerCase()
   if (!text) return { text: 'Type a question, or pick one of the suggestions.', chips: CHAT_START.chips }
 
-  const order = lower.match(/\b(\d{4})\b/)
-  if (order || /\b(order|track|parcel|package|where is)\b/.test(lower)) {
+  // A 4-digit number is an order number only when the message is about an
+  // order, or is nothing but the number (as offered in the suggestions) -
+  // never a year, a price or a quantity in some other question.
+  const aboutOrder = /\b(order|orders|track|tracking|parcel|package|shipment)\b/.test(lower) || /\bwhere(?:'s| is) my\b/.test(lower)
+  const order = lower.match(/^#?\s*(\d{4})$/) ?? (aboutOrder ? lower.match(/\b(\d{4})\b/) : null)
+  if (order || aboutOrder) {
     if (!order) return { text: 'Sure — what is the 4-digit order number?', chips: ['4821', '5310', '6077'] }
     const found = ORDERS[order[1]]
     if (!found) return { text: `I can't find order ${order[1]}. Check the number on your confirmation email, or I can pass you to a person.`, chips: ['Talk to a person', 'Track order 4821'] }
@@ -42,13 +46,15 @@ export function botReply(message) {
   if (/\b(deliver|delivery|shipping|ship|slot)\b/.test(lower)) {
     return { text: 'Delivery is free over ₹15,000 and takes 3–7 working days; large furniture comes with two-person delivery and assembly. You can move your slot up to 24 hours before.', source: 'Delivery policy', chips: ['Track order 4821', 'Book a showroom visit'] }
   }
-  if (/\b(book|visit|appointment|showroom|come in)\b/.test(lower)) {
-    return { text: 'The showroom is open 10 am–8 pm every day. I can hold a slot with a design advisor — which suits you?', source: 'Calendar', chips: ['Saturday 11 am', 'Sunday 4 pm'] }
-  }
-  if (/\b(saturday|sunday|monday|tuesday|wednesday|thursday|friday)\b/.test(lower)) {
+  // A slot picked from the suggestions ("Saturday 11 am"): the message is
+  // the slot. A weekday inside a question ("Are you open on Sunday?") is not.
+  if (/^(mon|tues|wednes|thurs|fri|satur|sun)day\b[\w\s:.]{0,12}$/.test(lower)) {
     return { text: `Booked: ${text.replace(/^\w/, (c) => c.toUpperCase())} with a design advisor. A confirmation is on its way to your phone.`, source: 'Calendar', chips: ['Track order 4821'] }
   }
-  if (/\b(price|cost|how much|discount|offer)\b/.test(lower)) {
+  if (/\b(book|visit|appointment|showroom|come in|store|address|located|location|open|hours|timings)\b/.test(lower)) {
+    return { text: 'The showroom is open 10 am–8 pm every day. I can hold a slot with a design advisor — which suits you?', source: 'Calendar', chips: ['Saturday 11 am', 'Sunday 4 pm'] }
+  }
+  if (/\b(price|prices|cost|how much|discount|offer|under|budget|cheap|cheaper)\b|₹/.test(lower)) {
     return { text: 'Prices are on each product page and include taxes. There is 10% off your first order with the code shown at checkout.', source: 'Catalogue', chips: ['Book a showroom visit', 'Talk to a person'] }
   }
   if (/\b(hi|hello|hey|namaste|good (morning|evening|afternoon))\b/.test(lower)) {
@@ -194,13 +200,13 @@ const topicOf = (message) => (/whatsapp|chatbot|bot/i.test(message) ? 'Chatbot /
 // The nodes of the workflow, where each sits on the canvas (0-100 units),
 // and which nodes it leads to.
 export const FLOW_NODES = [
-  { id: 'trigger', label: 'New lead', sub: 'Web form', x: 10, y: 50, next: ['enrich'] },
-  { id: 'enrich', label: 'Enrich', sub: 'Company data', x: 28, y: 50, next: ['score'] },
-  { id: 'score', label: 'AI: score', sub: 'Classify & rank', x: 48, y: 50, next: ['crm', 'sequence'] },
-  { id: 'crm', label: 'Create deal', sub: 'CRM', x: 70, y: 24, next: ['notify'] },
-  { id: 'notify', label: 'Notify sales', sub: 'Chat message', x: 91, y: 24, next: [] },
-  { id: 'sequence', label: 'Email sequence', sub: 'Nurture', x: 70, y: 76, next: ['sheet'] },
-  { id: 'sheet', label: 'Log row', sub: 'Sheet', x: 91, y: 76, next: [] },
+  { id: 'trigger', label: 'New lead', sub: 'Web form', x: 11, y: 50, next: ['enrich'] },
+  { id: 'enrich', label: 'Enrich', sub: 'Company data', x: 30, y: 50, next: ['score'] },
+  { id: 'score', label: 'AI: score', sub: 'Classify & rank', x: 49, y: 50, next: ['crm', 'sequence'] },
+  { id: 'crm', label: 'Create deal', sub: 'CRM', x: 69, y: 24, next: ['notify'] },
+  { id: 'notify', label: 'Notify sales', sub: 'Chat message', x: 89, y: 24, next: [] },
+  { id: 'sequence', label: 'Email sequence', sub: 'Nurture', x: 69, y: 76, next: ['sheet'] },
+  { id: 'sheet', label: 'Log row', sub: 'Sheet', x: 89, y: 76, next: [] },
 ]
 
 // The steps a lead takes through the workflow, each with what the node

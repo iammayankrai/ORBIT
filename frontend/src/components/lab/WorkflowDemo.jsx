@@ -29,7 +29,7 @@ function Run({ lead, active, onAgain }) {
   return (
     <>
       <div data-lenis-prevent className="scroll-thin overflow-x-auto rounded-2xl border border-line-strong bg-paper">
-        <div className="relative h-[250px] min-w-[660px]" style={{ backgroundImage: 'radial-gradient(var(--line) 1px, transparent 1px)', backgroundSize: '18px 18px' }}>
+        <div className="relative h-[250px] min-w-[760px]" style={{ backgroundImage: 'radial-gradient(var(--line) 1px, transparent 1px)', backgroundSize: '18px 18px' }}>
           <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="absolute inset-0 h-full w-full" aria-hidden="true">
             {EDGES.map((e) => {
               const on = edgeOn(e)
@@ -43,7 +43,7 @@ function Run({ lead, active, onAgain }) {
                 key={n.id}
                 animate={{ scale: s === 'running' ? 1.06 : 1, opacity: s === 'skipped' ? 0.38 : 1 }}
                 transition={{ duration: 0.4, ease: EASE_OUT }}
-                className={`absolute w-[112px] -translate-x-1/2 -translate-y-1/2 rounded-xl border bg-card px-2.5 py-2 shadow-card transition-colors duration-300 ${s === 'running' ? 'border-accent' : s === 'done' ? 'border-positive/60' : 'border-line-strong'}`}
+                className={`absolute w-[132px] -translate-x-1/2 -translate-y-1/2 rounded-xl border bg-card px-2.5 py-2 shadow-card transition-colors duration-300 ${s === 'running' ? 'border-accent' : s === 'done' ? 'border-positive/60' : 'border-line-strong'}`}
                 style={{ left: `${n.x}%`, top: `${n.y}%` }}
               >
                 <div className="flex items-center justify-between gap-1.5">

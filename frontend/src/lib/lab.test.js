@@ -18,6 +18,26 @@ describe('chatbot', () => {
     expect(botReply('Talk to a person').handoff).toBe(true)
   })
 
+  it('only treats a number as an order number when the message is about an order', () => {
+    expect(botReply('5310').text).toMatch(/Linen sofa/) // a bare number, as offered in the suggestions
+    expect(botReply('#6077').text).toMatch(/Reading lamp/)
+    expect(botReply('Where is my parcel? It is 4821').text).toMatch(/Oak dining table/)
+    expect(botReply('Where is your showroom?').text).toMatch(/10 am–8 pm/)
+    expect(botReply('Where is your store located?').text).toMatch(/10 am–8 pm/)
+    expect(botReply('Do you deliver to Pune in 2025?').text).toMatch(/Delivery is free over/)
+    expect(botReply('Do you have anything under ₹4000?').text).toMatch(/Prices are on each product page/)
+    expect(botReply('where is my order?').text).toMatch(/4-digit order number/)
+  })
+
+  it('books a slot only when the message is a slot, not any sentence with a weekday', () => {
+    expect(botReply('Saturday 11 am').text).toMatch(/^Booked: Saturday 11 am/)
+    expect(botReply('sunday at 4pm').text).toMatch(/^Booked: Sunday at 4pm/)
+    const open = botReply('Are you open on Sunday?')
+    expect(open.text).not.toMatch(/Booked/)
+    expect(open.text).toMatch(/10 am–8 pm every day/)
+    expect(botReply('Do you deliver on Saturday?').text).toMatch(/Delivery is free over/)
+  })
+
   it('does not guess at questions it has no answer for', () => {
     const reply = botReply('what is the meaning of life')
     expect(reply.text).toMatch(/won't guess/)
