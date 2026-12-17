@@ -15,13 +15,15 @@ services:
       # Turns the interactive API docs (/docs, /openapi.json) off.
       - key: ENVIRONMENT
         value: production
-      # Rate limits are per client address, read from X-Forwarded-For counting
-      # this many entries from the right (see backend/app/utils/security.py).
-      # Render serves through Cloudflare and then its own load balancer, hence
-      # 2. Too high lets a caller forge an address; too low lumps every
-      # visitor together as one - so check it against a real request's header.
+      # Rate limits are per client address (see backend/app/utils/security.py).
+      # Render's edge sets True-Client-IP itself and ignores a forged one, and
+      # appends the real address as the last X-Forwarded-For entry - the
+      # fallback, hence 1 hop. The first X-Forwarded-For entry is whatever the
+      # caller sent and is never used.
+      - key: CLIENT_IP_HEADER
+        value: True-Client-IP
       - key: TRUSTED_PROXY_HOPS
-        value: "2"
+        value: "1"
       - key: AI_MODE
         value: demo
       - key: AI_DAILY_LIMIT

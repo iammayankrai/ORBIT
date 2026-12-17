@@ -23,11 +23,15 @@ def test_client_ip_is_the_hop_the_proxy_wrote_not_the_one_the_caller_sent():
     assert client_ip("1.2.3.4", "198.51.100.3", 0) == "198.51.100.3"
     assert client_ip(None, "198.51.100.3", 1) == "198.51.100.3"
     assert client_ip(" , ", None, 1) == "unknown"
+    # A header the platform overwrites wins over anything in X-Forwarded-For.
+    assert client_ip("1.2.3.4, 203.0.113.7", "10.0.0.1", 1, " 198.51.100.9 ") == "198.51.100.9"
+    assert client_ip("1.2.3.4, 203.0.113.7", "10.0.0.1", 1, "  ") == "203.0.113.7"
 
 
 def test_forged_forwarded_header_does_not_reset_the_daily_question_limit(client, monkeypatch):
     monkeypatch.setattr(settings, "AI_DAILY_LIMIT", 2)
     monkeypatch.setattr(settings, "TRUSTED_PROXY_HOPS", 1)
+    monkeypatch.setattr(settings, "CLIENT_IP_HEADER", "")
     rate_limiter._daily_hits.clear()
     questions = ["Which region performs best?", "What are the top products?", "Why did sales decline?"]
     codes = []

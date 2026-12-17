@@ -241,6 +241,7 @@ python scripts/generate_demo_datasets.py       # Inventory, Procurement, Receiva
 | `DATASET_DIR` / `DATASET_DISK_MB` | `backend/.orbit-data` / `512` | where uploaded files are kept, and the disk budget (`0` MB keeps nothing on disk) |
 | `DATASET_RETENTION_SECONDS` / `DATASET_MAX_AGE_SECONDS` | `86400` / `604800` | a stored file is deleted after this long unused / at this age regardless |
 | `DATASET_SWEEP_SECONDS` | `300` | how often expired and crash-orphaned files are removed |
+| `CLIENT_IP_HEADER` | — | a header the platform sets to the client address, overwriting the caller's (Render: `True-Client-IP`); preferred over `X-Forwarded-For` |
 | `TRUSTED_PROXY_HOPS` | `1` | reverse proxies in front of the API; the client address is read this many entries from the right of `X-Forwarded-For` (`0` = ignore the header) |
 | `ENVIRONMENT` | `development` | `production` turns the API docs off |
 | `LOG_LEVEL` | `INFO` | application log level |
@@ -285,7 +286,7 @@ This is why the live site can sit on a free-tier host indefinitely without an AI
 
 - Server-side only API keys — never exposed to the frontend, never called directly from the browser.
 - Per-client daily AI question limit (`AI_DAILY_LIMIT`), plus a general per-IP request-rate limiter.
-- The client address comes from the `X-Forwarded-For` entry written by the proxy in front of the API (`TRUSTED_PROXY_HOPS`), never from the part of that header a caller can forge. Rate-limit records of clients that have gone quiet are swept away.
+- The client address comes from a header the platform itself sets (`CLIENT_IP_HEADER`) or from the `X-Forwarded-For` entry written by the proxy in front of the API (`TRUSTED_PROXY_HOPS`), never from the part of that header a caller can forge. Rate-limit records of clients that have gone quiet are swept away.
 - Visitors can delete their upload at once (**Remove file** in the dashboard, `POST /api/data/forget`) instead of waiting for it to expire.
 - The interactive API docs are off when `ENVIRONMENT=production`.
 - Uploaded files are capped (`MAX_UPLOAD_MB`, 25 MB by default) and validated by extension and content before parsing; unreadable or empty files return a clear error instead of a crash.

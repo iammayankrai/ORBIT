@@ -7,8 +7,13 @@ from fastapi import Request
 from app.config import settings
 
 
-def client_ip(forwarded_for: str | None, peer: str | None, trusted_hops: int) -> str:
+def client_ip(forwarded_for: str | None, peer: str | None, trusted_hops: int, platform_header: str | None = None) -> str:
     """The address a request came from, for rate limiting.
+
+    `platform_header` is the value of a header the hosting platform itself
+    sets to the client address, replacing anything the caller sent (for
+    example True-Client-IP behind Cloudflare). When there is one it is used
+    as is; it is only ever read when CLIENT_IP_HEADER names it.
 
     Each proxy *appends* the address it received the request from to
     X-Forwarded-For, so only the last `trusted_hops` entries were written by
@@ -20,6 +25,8 @@ def client_ip(forwarded_for: str | None, peer: str | None, trusted_hops: int) ->
     With `trusted_hops` 0 (nothing in front of the server) the header is
     ignored and the socket's peer address is used.
     """
+    if platform_header and platform_header.strip():
+        return platform_header.strip()
     if trusted_hops > 0 and forwarded_for:
         hops = [h.strip() for h in forwarded_for.split(",") if h.strip()]
         if hops:
@@ -30,11 +37,12 @@ def client_ip(forwarded_for: str | None, peer: str | None, trusted_hops: int) ->
 
 def client_identifier(request: Request) -> str:
     """Best-effort anonymous client identity for rate limiting. See
-    `client_ip` and the TRUSTED_PROXY_HOPS setting."""
+    `client_ip` and the CLIENT_IP_HEADER / TRUSTED_PROXY_HOPS settings."""
     return client_ip(
         request.headers.get("x-forwarded-for"),
         request.client.host if request.client else None,
         settings.TRUSTED_PROXY_HOPS,
+        request.headers.get(settings.CLIENT_IP_HEADER) if settings.CLIENT_IP_HEADER else None,
     )
 
 

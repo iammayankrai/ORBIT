@@ -102,6 +102,11 @@ class Settings:
     # right; anything further left is client-supplied and never trusted (see
     # utils/security.py). 0 = no proxy: ignore the header.
     TRUSTED_PROXY_HOPS: int = max(0, int(os.getenv("TRUSTED_PROXY_HOPS", "1")))
+    # A header the hosting platform sets to the client address, overwriting
+    # whatever the caller sent (e.g. True-Client-IP behind Cloudflare). Used
+    # in preference to X-Forwarded-For when present. Leave blank unless the
+    # platform is known to overwrite it - otherwise a caller could forge it.
+    CLIENT_IP_HEADER: str = os.getenv("CLIENT_IP_HEADER", "").strip()
 
     @property
     def max_upload_bytes(self) -> int:
