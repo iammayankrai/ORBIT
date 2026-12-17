@@ -1,16 +1,5 @@
-"""Dataset endpoints.
-
-A request names its dataset in one of three ways:
-
-* `file`        - an upload. It is parsed once and kept under a random
-                  `dataset_id`, returned in the /analyze response: the
-                  parsed data in memory, the file itself on disk.
-* `dataset_id`  - that id, for every follow-up (cleaning toggles, questions,
-                  export). No re-upload; no re-parse either while the
-                  parsed data is in memory. After a restart or an eviction
-                  the stored file is read again. If the id has expired the
-                  answer is 410 and the client sends the file again.
-* `use_sample`  - one of the bundled demo datasets.
+"""Dataset endpoints. How a request names its dataset (an upload, a
+`dataset_id` or a bundled sample) is in `app/api/dataset_request.py`.
 
 All heavy work runs in worker threads behind `concurrency.gate`, so one
 visitor's large file never stalls anyone else's request.
@@ -21,114 +10,22 @@ from __future__ import annotations
 import json
 import math
 import re
-from typing import Any, BinaryIO, Iterator
+from typing import Any, Iterator
 
 import numpy as np
 import pandas as pd
-from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
+from app.api.dataset_request import DatasetRequest, client_key, dataset_request, run_gated, validated_question
 from app.config import settings
 from app.schemas.data import AnalyzeResponse, AskResponse, LimitsInfo, SampleInfo
-from app.services import ai_service, cleaning, ingest, pipeline, rate_limiter
+from app.services import ai_service, pipeline, rate_limiter
 from app.services import data_analysis_service as das
-from app.services.blob_store import BlobRecord
-from app.services.concurrency import Busy, gate
-from app.services.dataset_store import Entry, estimate_mb, store
-from app.utils.security import client_identifier
+from app.services.dataset_store import store
 
 router = APIRouter(prefix="/data", tags=["data"])
-
-_EXPIRED = "That dataset is no longer held on the server. Please upload the file again."
-
-
-def _parse_cleaning(raw: str | None) -> dict[str, bool]:
-    if not raw:
-        return {}
-    try:
-        return cleaning.normalize_options(json.loads(raw))
-    except (ValueError, TypeError):
-        raise HTTPException(status_code=400, detail="The cleaning options were not valid.") from None
-
-
-def _check_upload(file: UploadFile | None, use_sample: bool, dataset_id: str | None) -> None:
-    """Cheap checks done before a request is allowed to queue for a worker."""
-    if use_sample or dataset_id:
-        return
-    if file is None or not file.filename:
-        raise HTTPException(status_code=400, detail="Please upload a file or try the sample dataset.")
-    if file.size is not None and file.size > settings.max_upload_bytes:
-        raise HTTPException(status_code=413, detail=f"That file is larger than the {settings.MAX_UPLOAD_MB} MB limit.")
-
-
-def _entry(raw: ingest.LoadResult, name: str, content_key: str) -> Entry:
-    # x1.25: the cleaned copy shares every column it didn't rewrite.
-    return Entry(name=name, content_key=content_key, raw=raw, size_mb=estimate_mb(raw.df) * 1.25)
-
-
-def _reload(stored: BinaryIO, record: BlobRecord) -> Entry:
-    """A dataset read back from its stored file - the same file, the same
-    sheet, so the same data the visitor was looking at."""
-    raw = ingest.load(stored, record.name, record.sheet)
-    raw.meta["size_bytes"] = record.size_bytes
-    return _entry(raw, record.name, record.content_key)
-
-
-def _resolve(
-    file: UploadFile | None,
-    use_sample: bool,
-    sample_id: str | None,
-    dataset_id: str | None,
-    options: dict[str, bool],
-    sheet: str | None,
-) -> tuple[pipeline.Prepared, str | None, str]:
-    """(cleaned dataset, dataset id if cached, key identifying the data).
-    Runs in a worker thread."""
-    sheet = sheet or None
-    try:
-        if use_sample:
-            sid = das.resolve_sample_id(sample_id)
-            prepared = pipeline.prepare(pipeline.sample_load_result(sid), das.sample_label(sid), options, das.sample_date_column(sid))
-            return prepared, None, f"sample:{sid}:{prepared.cleaning_key}"
-
-        entry = None
-        if dataset_id:
-            entry = store.get(dataset_id) or store.recover(dataset_id, _reload)
-            # Another sheet is a different dataset: the client uploads again.
-            if entry is None or (sheet and sheet != entry.raw.meta.get("sheet")):
-                raise HTTPException(status_code=410, detail=_EXPIRED)
-        else:
-            digest, size = ingest.file_digest(file.file)
-            if size == 0:
-                raise HTTPException(status_code=400, detail="That file is empty.")
-            if size > settings.max_upload_bytes:
-                raise HTTPException(status_code=413, detail=f"That file is larger than the {settings.MAX_UPLOAD_MB} MB limit.")
-            raw = ingest.load(file.file, file.filename, sheet)
-            raw.meta["size_bytes"] = size
-            entry = _entry(raw, file.filename, f"{digest}:{raw.meta.get('sheet') or ''}")
-            # Stored only now, once it has parsed: an unreadable file is
-            # never kept.
-            dataset_id = store.put(entry, file.file)
-
-        key = cleaning.options_key(options)
-        with entry.lock:  # two requests for the same dataset clean it once
-            if entry.prepared_key != key:
-                entry.prepared = pipeline.prepare(entry.raw, entry.name, options)
-                entry.prepared_key = key
-            prepared = entry.prepared
-        return prepared, dataset_id, f"{entry.content_key}:{key}"
-    except das.DatasetError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except MemoryError as exc:
-        raise HTTPException(status_code=413, detail="That file is too large to analyse on this server.") from exc
-
-
-async def _run(request: Request, fn, *args):
-    try:
-        return await gate.run(rate_limiter.hash_client(client_identifier(request)), fn, *args)
-    except Busy as busy:
-        raise HTTPException(status_code=busy.status_code, detail=busy.message, headers={"Retry-After": str(busy.retry_after)}) from None
 
 
 def _json_default(value: Any) -> Any:
@@ -184,51 +81,28 @@ async def limits():
 
 
 @router.post("/analyze", response_model=AnalyzeResponse)
-async def analyze(
-    request: Request,
-    file: UploadFile | None = File(None),
-    use_sample: bool = Form(False),
-    sample_id: str | None = Form(None),
-    dataset_id: str | None = Form(None),
-    cleaning_options: str | None = Form(None, alias="cleaning"),
-    sheet: str | None = Form(None),
-):
-    _check_upload(file, use_sample, dataset_id)
-    options = _parse_cleaning(cleaning_options)
+async def analyze(request: Request, req: DatasetRequest = Depends(dataset_request)):
+    req.validate()
 
     def work() -> bytes:
-        prepared, token, _ = _resolve(file, use_sample, sample_id, dataset_id, options, sheet)
+        prepared, token, _ = req.resolve()
         result = pipeline.build_analysis(prepared)
         result["dataset_id"] = token
         return _to_json(result)
 
-    return Response(content=await _run(request, work), media_type="application/json")
+    return Response(content=await run_gated(request, work), media_type="application/json")
 
 
 @router.post("/ask", response_model=AskResponse)
-async def ask(
-    request: Request,
-    question: str = Form(...),
-    file: UploadFile | None = File(None),
-    use_sample: bool = Form(False),
-    sample_id: str | None = Form(None),
-    dataset_id: str | None = Form(None),
-    cleaning_options: str | None = Form(None, alias="cleaning"),
-    sheet: str | None = Form(None),
-):
-    question = question.strip()
-    if not question:
-        raise HTTPException(status_code=400, detail="Question cannot be empty.")
-    if len(question) > settings.AI_MAX_PROMPT_LENGTH:
-        raise HTTPException(status_code=400, detail=f"Questions are limited to {settings.AI_MAX_PROMPT_LENGTH} characters.")
-    _check_upload(file, use_sample, dataset_id)
-    options = _parse_cleaning(cleaning_options)
-    client_key = rate_limiter.hash_client(client_identifier(request))
+async def ask(request: Request, question: str = Form(...), req: DatasetRequest = Depends(dataset_request)):
+    question = validated_question(question)
+    req.validate()
+    client = client_key(request)
 
     # Step 1, inside the analysis gate: load the dataset and compute the
     # numbers - the CPU- and memory-heavy part.
     def prepare() -> tuple[str, dict[str, Any] | None, dict[str, Any] | None, str | None]:
-        prepared, token, data_key = _resolve(file, use_sample, sample_id, dataset_id, options, sheet)
+        prepared, token, data_key = req.resolve()
         question_hash = rate_limiter.hash_question(data_key, question)
         cached = rate_limiter.get_cached_answer(question_hash)
         if cached is not None:
@@ -237,16 +111,15 @@ async def ask(
         # copy so nothing done while answering can leak back into it.
         return question_hash, None, ai_service.build(prepared.df.copy(deep=False), prepared.schema, question), token
 
-    question_hash, cached, built, token = await _run(request, prepare)
-    # A re-uploaded file has a new id; hand it back so the next request
-    # can skip the upload.
-    fresh_id = {"dataset_id": token} if token and token != dataset_id else {}
+    question_hash, cached, built, token = await run_gated(request, prepare)
+    fresh = req.fresh_id(token)
+    fresh_id = {"dataset_id": fresh} if fresh else {}
     if cached is not None:
         return {**cached, **fresh_id, "source": "cache"}
 
     # Step 2, outside the gate: the AI provider call is a network wait and
     # must not hold an analysis slot other visitors' uploads need.
-    reservation = rate_limiter.reserve_hit(client_key)
+    reservation = rate_limiter.reserve_hit(client)
     if reservation is None:
         raise HTTPException(
             status_code=429,
@@ -255,7 +128,7 @@ async def ask(
     try:
         result = await run_in_threadpool(ai_service.answer, built, question)
     except Exception:
-        rate_limiter.release_hit(client_key, reservation)
+        rate_limiter.release_hit(client, reservation)
         raise
     rate_limiter.cache_answer(question_hash, result)
     return {**result, **fresh_id, "source": "live" if settings.is_live_ai else "demo"}
@@ -289,21 +162,13 @@ def _csv_chunks(df: pd.DataFrame, chunk_rows: int = 20_000) -> Iterator[bytes]:
 
 
 @router.post("/export")
-async def export_cleaned(
-    request: Request,
-    file: UploadFile | None = File(None),
-    use_sample: bool = Form(False),
-    sample_id: str | None = Form(None),
-    dataset_id: str | None = Form(None),
-    cleaning_options: str | None = Form(None, alias="cleaning"),
-    sheet: str | None = Form(None),
-):
+async def export_cleaned(request: Request, req: DatasetRequest = Depends(dataset_request)):
     """The full cleaned dataset as CSV - every row, not the dashboard sample."""
-    _check_upload(file, use_sample, dataset_id)
-    options = _parse_cleaning(cleaning_options)
-    prepared, token, _ = await _run(request, _resolve, file, use_sample, sample_id, dataset_id, options, sheet)
+    req.validate()
+    prepared, token, _ = await run_gated(request, req.resolve)
     stem = re.sub(r"[^A-Za-z0-9._-]+", "_", prepared.name.rsplit(".", 1)[0]).strip("_") or "dataset"
     headers = {"Content-Disposition": f'attachment; filename="{stem}-cleaned.csv"'}
-    if token and token != dataset_id:
-        headers["X-Dataset-Id"] = token
+    fresh = req.fresh_id(token)
+    if fresh:
+        headers["X-Dataset-Id"] = fresh
     return StreamingResponse(_csv_chunks(prepared.df), media_type="text/csv; charset=utf-8", headers=headers)

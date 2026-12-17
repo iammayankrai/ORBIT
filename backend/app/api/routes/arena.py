@@ -6,14 +6,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 
-from app.api.routes.data import _check_upload, _parse_cleaning, _resolve, _run
+from app.api.dataset_request import DatasetRequest, client_key, dataset_request, run_gated, validated_question
 from app.config import settings
 from app.services import ai_service, rate_limiter
 from app.services.arena import ArenaError, arena
-from app.utils.security import client_identifier
 
 router = APIRouter(prefix="/arena", tags=["arena"])
 _LIMIT_MESSAGE = "You've reached today's free question limit ({}/day). Try again tomorrow."
@@ -26,49 +25,36 @@ async def status() -> dict[str, Any]:
 
 
 @router.post("/battle")
-async def battle(
-    request: Request,
-    question: str = Form(...),
-    file: UploadFile | None = File(None),
-    use_sample: bool = Form(False),
-    sample_id: str | None = Form(None),
-    dataset_id: str | None = Form(None),
-    cleaning_options: str | None = Form(None, alias="cleaning"),
-    sheet: str | None = Form(None),
-) -> dict[str, Any]:
-    question = question.strip()
-    if not question:
-        raise HTTPException(status_code=400, detail="Question cannot be empty.")
-    if len(question) > settings.AI_MAX_PROMPT_LENGTH:
-        raise HTTPException(status_code=400, detail=f"Questions are limited to {settings.AI_MAX_PROMPT_LENGTH} characters.")
+async def battle(request: Request, question: str = Form(...), req: DatasetRequest = Depends(dataset_request)) -> dict[str, Any]:
+    question = validated_question(question)
     if not arena.enabled:
         raise HTTPException(status_code=503, detail="The model arena needs at least two models to be configured.")
-    _check_upload(file, use_sample, dataset_id)
-    options = _parse_cleaning(cleaning_options)
-    client_key = rate_limiter.hash_client(client_identifier(request))
-    if rate_limiter.is_rate_limited(client_key):  # fail fast, before loading anything
+    req.validate()
+    client = client_key(request)
+    if rate_limiter.is_rate_limited(client):  # fail fast, before loading anything
         raise HTTPException(status_code=429, detail=_LIMIT_MESSAGE.format(settings.AI_DAILY_LIMIT))
 
     # The numbers are computed inside the analysis gate; the two model calls
     # happen outside it, so slow models never hold a slot uploads need.
     def prepare() -> tuple[dict[str, Any], str | None]:
-        prepared, token, _ = _resolve(file, use_sample, sample_id, dataset_id, options, sheet)
+        prepared, token, _ = req.resolve()
         return ai_service.build(prepared.df.copy(deep=False), prepared.schema, question), token
 
-    built, token = await _run(request, prepare)
-    reservation = rate_limiter.reserve_hit(client_key)
+    built, token = await run_gated(request, prepare)
+    reservation = rate_limiter.reserve_hit(client)
     if reservation is None:
         raise HTTPException(status_code=429, detail=_LIMIT_MESSAGE.format(settings.AI_DAILY_LIMIT))
     try:
         result = await run_in_threadpool(arena.battle, built, question)
     except ArenaError as exc:
-        rate_limiter.release_hit(client_key, reservation)
+        rate_limiter.release_hit(client, reservation)
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
     except Exception:
-        rate_limiter.release_hit(client_key, reservation)
+        rate_limiter.release_hit(client, reservation)
         raise
-    if token and token != dataset_id:
-        result["dataset_id"] = token
+    fresh = req.fresh_id(token)
+    if fresh:
+        result["dataset_id"] = fresh
     return result
 
 
