@@ -5,34 +5,33 @@ was uploaded — nothing is hardcoded to one dataset's column names. An AI
 provider is only ever asked to phrase an explanation of numbers this module
 already computed; it never invents or recalculates them.
 
-Pipeline: load_dataframe() -> detect_schema() -> compute_health() /
-compute_kpis() / compute_charts() / compute_insights(), tied together by
-analyze(). The /ask route reuses the same schema detection plus the
+This module is the analytics core: detect_schema() -> compute_kpis() /
+compute_charts() / compute_insights() / build_dataset_payload(). It always
+receives an already-cleaned DataFrame - reading the file (ingest.py),
+cleaning it (cleaning.py), scoring its quality (quality.py) and validating
+the KPIs (kpi_validation.py) are separate steps, tied together by
+pipeline.py. The /ask route reuses the same schema detection plus the
 dimension_period_changes()/detect_unusual_groups() helpers to answer
 free-form questions about the same dataset.
 """
 
 from __future__ import annotations
 
-import io
 import re
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
-MAX_CHARTS = 7
-MAX_ROWS = 200_000
-# The interactive dashboard runs its filters/aggregations in the browser, so
-# the rows are shipped to it once. Beyond this many rows the payload is a
-# deterministic sample (and flagged as such) to keep the free-tier instance
-# and the visitor's connection comfortable.
-MAX_DASHBOARD_ROWS = 60_000
-# ...and a wide file would still blow past that in cells, so cap those too.
-MAX_DASHBOARD_CELLS = 1_200_000
+from app.config import settings
+from app.services import periods
+from app.services.cleaning import parse_datetimes
+from app.services.ingest import DatasetError  # noqa: F401 - re-exported for callers
 
+MAX_CHARTS = 7
 _DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 DEFAULT_SAMPLE_ID = "sales"
 
@@ -86,46 +85,6 @@ SAMPLE_DATASETS: dict[str, dict[str, str]] = {
 SAMPLE_DATASET_LABEL = SAMPLE_DATASETS[DEFAULT_SAMPLE_ID]["label"]
 
 
-class DatasetError(Exception):
-    """Raised for any problem with the uploaded file that the user can fix
-    (wrong format, empty file, unreadable content) — routes turn this into
-    a 400 with the message shown here, never a 500."""
-
-
-# --------------------------------------------------------------------------
-# Loading
-# --------------------------------------------------------------------------
-
-
-def load_dataframe(filename: str, content: bytes) -> pd.DataFrame:
-    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
-    try:
-        if ext == "csv":
-            df = pd.read_csv(io.BytesIO(content))
-        elif ext in ("xlsx", "xlsm"):
-            df = pd.read_excel(io.BytesIO(content), engine="openpyxl")
-        elif ext == "xls":
-            df = pd.read_excel(io.BytesIO(content), engine="xlrd")
-        else:
-            raise DatasetError("Please upload a .csv, .xlsx or .xls file.")
-    except DatasetError:
-        raise
-    except Exception as exc:  # noqa: BLE001 — any parse failure becomes a friendly 400
-        raise DatasetError(
-            "We couldn't read that file. Please check it's a valid Excel or CSV export."
-        ) from exc
-
-    df = df.dropna(axis=1, how="all")
-    df.columns = [str(c).strip() for c in df.columns]
-    df = df.loc[:, [c for c in df.columns if c and not c.startswith("Unnamed:")]]
-
-    if df.shape[1] == 0 or df.dropna(how="all").empty:
-        raise DatasetError("That file doesn't have any data we can analyse.")
-    if len(df) > MAX_ROWS:
-        df = df.head(MAX_ROWS)
-    return df
-
-
 def resolve_sample_id(sample_id: str | None) -> str:
     sid = (sample_id or DEFAULT_SAMPLE_ID).strip().lower()
     if sid not in SAMPLE_DATASETS:
@@ -137,9 +96,20 @@ def sample_label(sample_id: str | None) -> str:
     return SAMPLE_DATASETS[resolve_sample_id(sample_id)]["label"]
 
 
-def load_sample_dataframe(sample_id: str | None = None) -> pd.DataFrame:
-    spec = SAMPLE_DATASETS[resolve_sample_id(sample_id)]
+@lru_cache(maxsize=len(SAMPLE_DATASETS))
+def _read_sample(sample_id: str) -> pd.DataFrame:
+    spec = SAMPLE_DATASETS[sample_id]
     return pd.read_csv(_DATA_DIR / spec["file"], parse_dates=[spec["date"]])
+
+
+def load_sample_dataframe(sample_id: str | None = None) -> pd.DataFrame:
+    # Parsed once and shared between requests; every caller gets its own
+    # shallow copy, so nobody can alter the cached frame.
+    return _read_sample(resolve_sample_id(sample_id)).copy(deep=False)
+
+
+def sample_date_column(sample_id: str | None = None) -> str:
+    return SAMPLE_DATASETS[resolve_sample_id(sample_id)]["date"]
 
 
 # --------------------------------------------------------------------------
@@ -153,9 +123,10 @@ _MEASURE_ROLE_PATTERNS: list[tuple[str, re.Pattern]] = [
     ("revenue", re.compile(r"revenue|sales|amount|turnover|gmv", re.I)),
     ("profit", re.compile(r"profit|margin", re.I)),
     ("cost", re.compile(r"cost|expense|expenditure", re.I)),
+    # Price before quantity: "Unit Price" is a price, not a count of units.
+    ("price", re.compile(r"price|rate|mrp", re.I)),
     ("quantity", re.compile(r"qty|quantity|units?|volume", re.I)),
     ("discount", re.compile(r"discount|rebate", re.I)),
-    ("price", re.compile(r"price|rate|mrp", re.I)),
 ]
 
 _DIMENSION_ROLE_PATTERNS: list[tuple[str, re.Pattern]] = [
@@ -181,21 +152,28 @@ class DatasetSchema:
     dimensions: list[ColumnInfo] = field(default_factory=list)
     ids: list[str] = field(default_factory=list)
     ignored: list[str] = field(default_factory=list)
+    # Date columns other than the one driving the timeline (due date, ship
+    # date...) - shown in the data table, not used as categories.
+    other_dates: list[str] = field(default_factory=list)
     row_count: int = 0
     column_count: int = 0
 
 
-def detect_schema(df: pd.DataFrame) -> DatasetSchema:
+def detect_schema(df: pd.DataFrame, preferred_date: str | None = None) -> DatasetSchema:
     n = len(df)
-    date_col = _detect_date_column(df)
+    date_col = _detect_date_column(df, preferred_date)
 
     measures: list[ColumnInfo] = []
     dimensions: list[ColumnInfo] = []
     ids: list[str] = []
     ignored: list[str] = []
+    other_dates: list[str] = []
 
     for col in df.columns:
         if col == date_col:
+            continue
+        if pd.api.types.is_datetime64_any_dtype(df[col]):
+            other_dates.append(col)
             continue
         if _ID_PATTERN.search(col):
             ids.append(col)
@@ -203,7 +181,8 @@ def detect_schema(df: pd.DataFrame) -> DatasetSchema:
 
         series = df[col]
 
-        if pd.api.types.is_numeric_dtype(series):
+        # True/False is a category, not a number to add up.
+        if pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series):
             if series.nunique(dropna=True) <= 1:
                 ignored.append(col)
                 continue
@@ -236,17 +215,27 @@ def detect_schema(df: pd.DataFrame) -> DatasetSchema:
         dimensions=dimensions,
         ids=ids,
         ignored=ignored,
+        other_dates=other_dates,
         row_count=n,
         column_count=len(df.columns),
     )
 
 
-def _detect_date_column(df: pd.DataFrame) -> str | None:
+# When a file has several date columns, the timeline should follow when the
+# thing happened - not when it is due, shipped or expires.
+_SECONDARY_DATE = re.compile(r"due|deliver|ship|expir|\bend\b|clos(e|ing)\b|birth|\bdob\b|join|creat|updat|modif|\bpaid\b|payment", re.I)
+
+
+def _detect_date_column(df: pd.DataFrame, preferred: str | None = None) -> str | None:
+    if preferred and preferred in df.columns and pd.api.types.is_datetime64_any_dtype(df[preferred]):
+        return preferred
+    typed = [c for c in df.columns if pd.api.types.is_datetime64_any_dtype(df[c]) and df[c].notna().any()]
+    if typed:
+        return next((c for c in typed if not _SECONDARY_DATE.search(c)), typed[0])
+
     best: tuple[str, float] | None = None
     for col in df.columns:
         series = df[col]
-        if pd.api.types.is_datetime64_any_dtype(series):
-            return col
         # pandas 3 stores text as a dedicated string dtype rather than
         # `object`, so accept either.
         if not (pd.api.types.is_object_dtype(series) or pd.api.types.is_string_dtype(series)):
@@ -254,13 +243,13 @@ def _detect_date_column(df: pd.DataFrame) -> str | None:
         name_hint = bool(_DATE_NAME_PATTERN.search(col))
         if not name_hint and df[col].dropna().shape[0] > 0 and not isinstance(df[col].dropna().iloc[0], str):
             continue
-        parsed = pd.to_datetime(series, errors="coerce", format="mixed") if hasattr(pd, "to_datetime") else None
+        parsed = parse_datetimes(series)
         valid_ratio = parsed.notna().mean() if parsed is not None and len(series) else 0
         if valid_ratio > 0.8 and (name_hint or valid_ratio > 0.95):
             if best is None or valid_ratio > best[1]:
                 best = (col, valid_ratio)
     if best:
-        df[best[0]] = pd.to_datetime(df[best[0]], errors="coerce", format="mixed")
+        df[best[0]] = parse_datetimes(df[best[0]])
         return best[0]
     return None
 
@@ -319,23 +308,28 @@ def unit_for(role: str) -> str:
 
 
 # --------------------------------------------------------------------------
-# Period bounds — generic current-vs-prior split via date-range bisection,
-# so this works for any span (days, months, years) without assuming
-# monthly granularity.
+# Period bounds - the current period and the one it is compared with. Same
+# windows as the dashboard's default view (see periods.py).
 # --------------------------------------------------------------------------
 
 
 def period_bounds(date_series: pd.Series) -> dict | None:
-    valid = date_series.dropna()
-    if len(valid) < 4:
-        return None
-    lo, hi = valid.min(), valid.max()
-    if hi <= lo:
-        return None
-    mid = lo + (hi - lo) / 2
-    prior_mask = (date_series < mid).fillna(False)
-    current_mask = (date_series >= mid).fillna(False)
-    return {"start": lo, "mid": mid, "end": hi, "prior_mask": prior_mask, "current_mask": current_mask}
+    return periods.current_and_prior(date_series)
+
+
+# "Planned Qty" is a target, not what actually happened.
+_NOT_ACTUAL = re.compile(r"plan|budget|target|forecast|opening|reorder", re.I)
+
+
+def primary_measure(schema: DatasetSchema) -> ColumnInfo | None:
+    """The headline measure - the same choice the dashboard makes (see
+    pickPrimary in frontend/src/lib/cube.js), so Ask AI talks about the
+    number at the top of the screen."""
+    for role in ("revenue", "profit", "quantity", "cost"):
+        same = [m for m in schema.measures if m.role == role]
+        if same:
+            return next((m for m in same if not _NOT_ACTUAL.search(m.name)), same[0])
+    return next((m for m in schema.measures if not _NOT_ACTUAL.search(m.name)), schema.measures[0] if schema.measures else None)
 
 
 def format_span_label(days: int) -> str:
@@ -348,7 +342,7 @@ def format_span_label(days: int) -> str:
 
 
 # --------------------------------------------------------------------------
-# Health
+# Outlier fences (used by quality.py)
 # --------------------------------------------------------------------------
 
 
@@ -371,60 +365,14 @@ def _grouped_outlier_mask(df: pd.DataFrame, group_col: str, measure_col: str) ->
     tmp = pd.DataFrame({"_g": df[group_col], "_v": s})
     q1 = tmp.groupby("_g")["_v"].quantile(0.25)
     q3 = tmp.groupby("_g")["_v"].quantile(0.75)
-    iqr = q3 - q1
+    # A group whose middle half is all one value (zero-heavy or flag-like
+    # data) has no meaningful fence - don't call everything else an outlier.
+    iqr = (q3 - q1).where(lambda v: v > 0)
     lower = (q1 - 3 * iqr).reindex(tmp["_g"]).to_numpy()
     upper = (q3 + 3 * iqr).reindex(tmp["_g"]).to_numpy()
     values = tmp["_v"].to_numpy()
     mask = (values < lower) | (values > upper)
     return pd.Series(mask, index=df.index).fillna(False)
-
-
-def count_anomalies(df: pd.DataFrame, schema: DatasetSchema) -> int:
-    if not schema.measures:
-        return 0
-    group_col = next(
-        (d.name for role in ("product", "category", "region") for d in schema.dimensions if d.role == role),
-        None,
-    )
-    flagged = pd.Series(False, index=df.index)
-    for m in schema.measures:
-        if group_col:
-            flagged |= _grouped_outlier_mask(df, group_col, m.name)
-        else:
-            flagged |= _iqr_outlier_mask(pd.to_numeric(df[m.name], errors="coerce"))
-    return int(flagged.sum())
-
-
-def compute_health(df: pd.DataFrame, schema: DatasetSchema) -> dict:
-    n_rows, n_cols = len(df), len(df.columns)
-    total_cells = n_rows * n_cols
-    missing_cells = int(df.isna().sum().sum())
-    missing_pct = round(missing_cells / total_cells * 100, 1) if total_cells else 0.0
-    duplicate_rows = int(df.duplicated().sum())
-    duplicate_pct = round(duplicate_rows / n_rows * 100, 1) if n_rows else 0.0
-    anomaly_count = count_anomalies(df, schema)
-
-    score = 100.0
-    score -= min(30, missing_pct * 3)
-    score -= min(20, duplicate_pct * 4)
-    score -= min(15, (anomaly_count / max(n_rows, 1)) * 100 * 5)
-    score = max(0, round(score))
-
-    date_span_label = None
-    if schema.date_column:
-        dates = df[schema.date_column].dropna()
-        if len(dates):
-            date_span_label = format_span_label((dates.max() - dates.min()).days)
-
-    return {
-        "score": int(score),
-        "rows_analyzed": n_rows,
-        "columns_detected": n_cols,
-        "missing_pct": missing_pct,
-        "duplicate_pct": duplicate_pct,
-        "anomaly_count": anomaly_count,
-        "date_span_label": date_span_label,
-    }
 
 
 # --------------------------------------------------------------------------
@@ -979,11 +927,6 @@ def compute_insights(df: pd.DataFrame, schema: DatasetSchema) -> list[dict]:
 
 
 # --------------------------------------------------------------------------
-# Top-level entry point for /api/data/analyze
-# --------------------------------------------------------------------------
-
-
-# --------------------------------------------------------------------------
 # Dashboard payload - the dataset itself, in a compact columnar form, so the
 # browser can filter and aggregate it instantly without further round trips.
 # --------------------------------------------------------------------------
@@ -1007,10 +950,18 @@ _DAYS_NAME = re.compile(r"\bdays?\b|\bdelay\b|\bhours?\b|\bminutes?\b", re.I)
 _MAX_TEXT = 60
 _PROFILE_BINS = 14
 _EPOCH = pd.Timestamp("1970-01-01")
+# Precision of numbers sent to the browser: well beyond any business figure,
+# small enough to keep 2880.0000000000005 from costing 18 characters.
+_SIG_DIGITS = 12
+_SAMPLE_SEED = 20240101
+# A rate column is a ratio of two others if it matches on this share of rows.
+_RATIO_MATCH = 0.97
+_RATIO_FACTORS = (1.0, 100.0)
 
 
-def measure_unit(name: str, role: str, values: pd.Series) -> str:
-    if _PCT_NAME.search(name):
+def measure_unit(name: str, role: str, values: pd.Series, hint: str | None = None) -> str:
+    # `hint` comes from cleaning: a column whose values were written "45%".
+    if hint == "pct" or _PCT_NAME.search(name):
         return "pct"
     if _DAYS_NAME.search(name):
         return "number"
@@ -1031,15 +982,78 @@ def measure_agg(name: str, role: str, unit: str) -> str:
     return "sum"
 
 
+def _detect_ratio(df: pd.DataFrame, name: str, summed: list[str]) -> tuple[str, str, float] | None:
+    """(numerator, denominator, factor) when column `name` is, row by row,
+    factor x numerator / denominator - "Unit Price" = "PO Value" / "Order
+    Qty", "Margin %" = 100 x "Profit" / "Sales".
+
+    Such a column must be aggregated as a ratio of totals: the average of
+    row-level prices or margins weights a 1-unit order the same as a
+    10,000-unit one and gives the wrong overall figure.
+    """
+    rate = pd.to_numeric(df[name], errors="coerce")
+    if rate.nunique() < 3:
+        return None
+    best: tuple[float, str, str, float] | None = None
+    for num in summed:
+        a = pd.to_numeric(df[num], errors="coerce")
+        for den in summed:
+            if den == num:
+                continue
+            b = pd.to_numeric(df[den], errors="coerce")
+            ok = rate.notna() & a.notna() & b.notna() & (b != 0)
+            if ok.sum() < 20 or ok.mean() < 0.8:
+                continue
+            quotient = a[ok] / b[ok]
+            if quotient.nunique() < 3:
+                continue
+            for factor in _RATIO_FACTORS:
+                expected = factor * quotient
+                # Allow for the rate having been rounded to 2 decimals (or 1
+                # decimal for percentages) in the source system.
+                slack = np.maximum(0.005 * expected.abs(), 0.051 if factor == 100 else 0.0051)
+                share = float(((rate[ok] - expected).abs() <= slack).mean())
+                if share >= _RATIO_MATCH and (best is None or share > best[0]):
+                    best = (share, num, den, factor)
+    return None if best is None else (best[1], best[2], best[3])
+
+
+def describe_measures(df: pd.DataFrame, schema: DatasetSchema, unit_hints: dict[str, str] | None = None) -> dict[str, dict[str, Any]]:
+    """Unit and aggregation rule for every measure - decided once here so
+    the dashboard payload and the KPI validation can never disagree.
+
+    agg is one of: "sum"; "avg" (mean of the rows); "snapshot" (the latest
+    date's balance); "ratio" (factor x sum(num) / sum(den), for a column that
+    is itself a ratio of two summed columns)."""
+    hints = unit_hints or {}
+    out: dict[str, dict[str, Any]] = {}
+    for m in schema.measures:
+        unit = measure_unit(m.name, m.role, pd.to_numeric(df[m.name], errors="coerce"), hints.get(m.name))
+        out[m.name] = {"role": m.role, "unit": unit, "agg": measure_agg(m.name, m.role, unit)}
+    summed = [name for name, meta in out.items() if meta["agg"] == "sum"]
+    for name, meta in out.items():
+        if meta["agg"] == "avg" and len(summed) >= 2:
+            ratio = _detect_ratio(df, name, summed)
+            if ratio is not None:
+                meta.update(agg="ratio", num=ratio[0], den=ratio[1], factor=ratio[2])
+    return out
+
+
 def _num_list(series: pd.Series) -> list:
+    """JSON-ready numbers at full working precision. (Rounding to a fixed
+    number of decimals would turn a 7.5% discount stored as 0.075 into 0.08.)"""
     arr = pd.to_numeric(series, errors="coerce").to_numpy(dtype=float)
-    mask = np.isnan(arr)
-    if not mask.all() and np.all(arr[~mask] == np.round(arr[~mask])) and np.abs(arr[~mask]).max() < 1e15:
+    mask = ~np.isfinite(arr)
+    finite = arr[~mask]
+    if len(finite) and np.all(finite == np.round(finite)) and np.abs(finite).max() < 2**53:
         return [None if m else int(v) for v, m in zip(arr, mask)]
-    return [None if m else round(float(v), 2) for v, m in zip(arr, mask)]
+    return [None if m else float(f"{v:.{_SIG_DIGITS}g}") for v, m in zip(arr, mask)]
 
 
 def _text_list(series: pd.Series) -> list:
+    if pd.api.types.is_datetime64_any_dtype(series):
+        has_time = bool((series.dropna() != series.dropna().dt.normalize()).any())
+        series = series.dt.strftime("%Y-%m-%d %H:%M" if has_time else "%Y-%m-%d")
     out = []
     for v in series.tolist():
         if v is None or (isinstance(v, float) and np.isnan(v)) or v is pd.NA or v is pd.NaT:
@@ -1054,26 +1068,39 @@ def _profile_column(df: pd.DataFrame, col: str, kind: str) -> dict:
     series = df[col]
     n = len(series)
     missing = int(series.isna().sum())
+    distinct = int(series.nunique(dropna=True))
     prof: dict[str, Any] = {
         "name": col,
         "kind": kind,
         "missing": missing,
         "missing_pct": round(missing / n * 100, 1) if n else 0.0,
-        "distinct": int(series.nunique(dropna=True)),
+        "distinct": distinct,
+        "unique_pct": round(distinct / (n - missing) * 100, 1) if n - missing else 0.0,
     }
     if kind == "measure":
         nums = pd.to_numeric(series, errors="coerce").dropna()
         if len(nums):
+            q1, q3 = float(nums.quantile(0.25)), float(nums.quantile(0.75))
             prof.update(
                 min=round(float(nums.min()), 2),
                 max=round(float(nums.max()), 2),
                 mean=round(float(nums.mean()), 2),
                 median=round(float(nums.median()), 2),
+                p25=round(q1, 2),
+                p75=round(q3, 2),
+                std=round(float(nums.std(ddof=0)), 2),
+                zeros=int((nums == 0).sum()),
+                negatives=int((nums < 0).sum()),
+                whole=bool((nums == nums.round()).all()),
             )
-            counts, edges = np.histogram(nums, bins=_PROFILE_BINS)
-            prof["hist"] = [int(c) for c in counts]
-            prof["hist_range"] = [round(float(edges[0]), 2), round(float(edges[-1]), 2)]
-    elif kind == "date":
+            try:
+                counts, edges = np.histogram(nums, bins=_PROFILE_BINS)
+            except ValueError:  # a range too wide to split into bins
+                counts = None
+            if counts is not None:
+                prof["hist"] = [int(c) for c in counts]
+                prof["hist_range"] = [round(float(edges[0]), 2), round(float(edges[-1]), 2)]
+    elif kind == "date" or pd.api.types.is_datetime64_any_dtype(series):
         valid = pd.to_datetime(series, errors="coerce").dropna()
         if len(valid):
             prof["min"] = valid.min().strftime("%Y-%m-%d")
@@ -1084,65 +1111,125 @@ def _profile_column(df: pd.DataFrame, col: str, kind: str) -> dict:
     return prof
 
 
-def build_dataset_payload(df: pd.DataFrame, schema: DatasetSchema, max_rows: int | None = None) -> dict[str, Any]:
-    if max_rows is None:
-        max_rows = max(2_000, min(MAX_DASHBOARD_ROWS, MAX_DASHBOARD_CELLS // max(len(df.columns), 1)))
-    total = len(df)
-    sampled = total > max_rows
-    work = df
-    if sampled:
-        # Deterministic, evenly spaced sample - the same file always yields
-        # the same dashboard.
-        idx = np.floor(np.arange(max_rows) * (total / max_rows)).astype(int)
-        work = df.iloc[idx]
+def ratio_parts(df: pd.DataFrame, meta: dict[str, Any]) -> tuple[pd.Series, pd.Series]:
+    """Numerator and denominator of a ratio measure, blank wherever either
+    is blank - a row with no cost must not still add its revenue."""
+    num = pd.to_numeric(df[meta["num"]], errors="coerce")
+    den = pd.to_numeric(df[meta["den"]], errors="coerce")
+    both = num.notna() & den.notna()
+    return num.where(both), den.where(both)
 
-    measure_roles = {m.name: m.role for m in schema.measures}
-    dim_roles = {d.name: d.role for d in schema.dimensions}
-    id_cols = set(schema.ids)
+
+def _summarise(df: pd.DataFrame, schema: DatasetSchema, measure_meta: dict[str, dict[str, Any]], max_groups: int) -> pd.DataFrame | None:
+    """The rows collapsed to one line per (day, category combination), with
+    each measure summed and a row count - or None if that is still more than
+    `max_groups` lines.
+
+    Everything the dashboard computes - totals, averages, latest balances,
+    ratios, breakdowns, trends, comparisons - is filtered by day and by
+    category only, so it can be computed exactly from these lines. A large
+    file therefore usually reaches the browser with exact numbers instead
+    of as a sample.
+    """
+    keys: dict[str, pd.Series] = {}
+    if schema.date_column:
+        keys["__day"] = df[schema.date_column].dt.normalize()
+    for d in schema.dimensions:
+        keys[d.name] = df[d.name]
+    if not keys:
+        return None
+    frame = pd.DataFrame(keys)
+    for m in schema.measures:
+        frame[m.name] = pd.to_numeric(df[m.name], errors="coerce")
+    ratio_cols = []
+    for m in schema.measures:
+        if measure_meta[m.name]["agg"] == "ratio":
+            frame[f"__num:{m.name}"], frame[f"__den:{m.name}"] = ratio_parts(df, measure_meta[m.name])
+            ratio_cols += [f"__num:{m.name}", f"__den:{m.name}"]
+    by = list(keys)
+    grouped = frame.groupby(by, dropna=False, sort=False, observed=True)
+    if grouped.ngroups > max_groups:
+        return None
+    sizes = grouped.size()
+    value_cols = [m.name for m in schema.measures] + ratio_cols
+    out = grouped[value_cols].sum(min_count=1) if value_cols else pd.DataFrame(index=sizes.index)
+    out["__rows"] = sizes
+    for m in schema.measures:
+        if measure_meta[m.name]["agg"] == "avg":
+            out[f"__count:{m.name}"] = grouped[m.name].count()
+    out = out.reset_index()
+    if "__day" in out:
+        out = out.sort_values("__day", kind="stable").reset_index(drop=True)
+    return out
+
+
+def build_dataset_payload(
+    df: pd.DataFrame,
+    schema: DatasetSchema,
+    max_rows: int | None = None,
+    measure_meta: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """The dataset in the compact columnar layout the dashboard filters and
+    aggregates in the browser. One of three modes, always the most exact
+    that fits within `max_rows`:
+
+    * "rows"       - every row;
+    * "summarised" - one line per day and category combination (exact);
+    * "sampled"    - a random sample of rows; additive figures are scaled
+                     back up in the browser and shown as estimates.
+    """
+    if max_rows is None:
+        max_rows = max(2_000, min(settings.MAX_DASHBOARD_ROWS, settings.MAX_DASHBOARD_CELLS // max(len(df.columns), 1)))
+    if measure_meta is None:
+        measure_meta = describe_measures(df, schema)
+    total = len(df)
+    profile = [_profile_column(df, col, _column_kind(col, schema)) for col in df.columns]
+
+    summary = _summarise(df, schema, measure_meta, max_rows) if total > max_rows else None
+    if summary is not None:
+        return _summary_payload(summary, schema, measure_meta, total, profile)
+
+    work = df
+    mode = "rows"
+    if total > max_rows:
+        # A random (not evenly spaced) sample: exports often cycle through
+        # stores or products in a fixed order, and every-Nth-row sampling
+        # can then land on the same few. Seeded, so the same file always
+        # gives the same dashboard.
+        idx = np.sort(np.random.default_rng(_SAMPLE_SEED).choice(total, size=max_rows, replace=False))
+        work = df.iloc[idx]
+        mode = "sampled"
 
     columns: list[dict[str, Any]] = []
     date_values: list | None = None
     measures: list[dict[str, Any]] = []
     dimensions: list[dict[str, Any]] = []
     extras: list[dict[str, Any]] = []
-    profile: list[dict[str, Any]] = []
-
     for col in df.columns:
-        if col == schema.date_column:
-            parsed = pd.to_datetime(work[col], errors="coerce")
-            days = ((parsed.dt.normalize() - _EPOCH) // pd.Timedelta(days=1)).to_numpy(dtype=float)
-            date_values = [None if np.isnan(v) else int(v) for v in days]
+        kind = _column_kind(col, schema)
+        if kind == "date":
+            date_values = _day_list(work[col])
             columns.append({"name": col, "kind": "date"})
-            profile.append(_profile_column(df, col, "date"))
-        elif col in measure_roles:
-            role = measure_roles[col]
-            unit = measure_unit(col, role, pd.to_numeric(df[col], errors="coerce"))
-            agg = measure_agg(col, role, unit)
-            measures.append({"name": col, "role": role, "unit": unit, "agg": agg, "values": _num_list(work[col])})
-            columns.append({"name": col, "kind": "measure", "role": role, "unit": unit, "agg": agg})
-            profile.append(_profile_column(df, col, "measure"))
-        elif col in dim_roles:
-            codes, uniques = pd.factorize(work[col], sort=False)
-            dimensions.append(
-                {
-                    "name": col,
-                    "role": dim_roles[col],
-                    "dict": _text_list(pd.Series(uniques)),
-                    "codes": [int(c) for c in codes],
-                }
-            )
-            columns.append({"name": col, "kind": "dimension", "role": dim_roles[col]})
-            profile.append(_profile_column(df, col, "dimension"))
+        elif kind == "measure":
+            meta = measure_meta[col]
+            entry = {"name": col, **meta, "values": _num_list(work[col])}
+            if meta["agg"] == "ratio":
+                num, den = ratio_parts(work, meta)
+                entry.update(num_values=_num_list(num), den_values=_num_list(den))
+            measures.append(entry)
+            columns.append({"name": col, "kind": "measure", **meta})
+        elif kind == "dimension":
+            dimensions.append(_dimension_entry(col, schema, work[col]))
+            columns.append({"name": col, "kind": "dimension", "role": dimensions[-1]["role"]})
         else:
-            kind = "id" if col in id_cols else "text"
             extras.append({"name": col, "values": _text_list(work[col])})
             columns.append({"name": col, "kind": kind})
-            profile.append(_profile_column(df, col, kind))
 
     return {
+        "mode": mode,
         "n": len(work),
         "total_rows": total,
-        "sampled": sampled,
+        "sampled": mode == "sampled",
         "columns": columns,
         "date": {"name": schema.date_column, "values": date_values} if schema.date_column and date_values is not None else None,
         "measures": measures,
@@ -1152,26 +1239,61 @@ def build_dataset_payload(df: pd.DataFrame, schema: DatasetSchema, max_rows: int
     }
 
 
-def analyze(df: pd.DataFrame, dataset_name: str) -> dict[str, Any]:
-    schema = detect_schema(df)
-    health = compute_health(df, schema)
-    kpis = compute_kpis(df, schema)
-    charts = compute_charts(df, schema)
-    insights = compute_insights(df, schema)
-    dataset = build_dataset_payload(df, schema)
+def _column_kind(col: str, schema: DatasetSchema) -> str:
+    if col == schema.date_column:
+        return "date"
+    if any(m.name == col for m in schema.measures):
+        return "measure"
+    if any(d.name == col for d in schema.dimensions):
+        return "dimension"
+    if col in schema.ids:
+        return "id"
+    return "date2" if col in schema.other_dates else "text"
 
+
+def _day_list(series: pd.Series) -> list:
+    parsed = pd.to_datetime(series, errors="coerce")
+    days = ((parsed.dt.normalize() - _EPOCH) // pd.Timedelta(days=1)).to_numpy(dtype=float)
+    return [None if np.isnan(v) else int(v) for v in days]
+
+
+def _dimension_entry(col: str, schema: DatasetSchema, values: pd.Series) -> dict[str, Any]:
+    codes, uniques = pd.factorize(values, sort=False)
+    role = next(d.role for d in schema.dimensions if d.name == col)
+    return {"name": col, "role": role, "dict": _text_list(pd.Series(uniques, dtype=object)), "codes": [int(c) for c in codes]}
+
+
+def _summary_payload(summary: pd.DataFrame, schema: DatasetSchema, measure_meta: dict[str, dict[str, Any]], total: int, profile: list) -> dict[str, Any]:
+    columns: list[dict[str, Any]] = []
+    measures: list[dict[str, Any]] = []
+    dimensions: list[dict[str, Any]] = []
+    date_values = None
+    if schema.date_column:
+        date_values = _day_list(summary["__day"])
+        columns.append({"name": schema.date_column, "kind": "date"})
+    for d in schema.dimensions:
+        dimensions.append(_dimension_entry(d.name, schema, summary[d.name]))
+        columns.append({"name": d.name, "kind": "dimension", "role": d.role})
+    for m in schema.measures:
+        meta = measure_meta[m.name]
+        entry = {"name": m.name, **meta, "values": _num_list(summary[m.name])}
+        if meta["agg"] == "avg":
+            entry["counts"] = _num_list(summary[f"__count:{m.name}"])
+        elif meta["agg"] == "ratio":
+            entry.update(num_values=_num_list(summary[f"__num:{m.name}"]), den_values=_num_list(summary[f"__den:{m.name}"]))
+        measures.append(entry)
+        columns.append({"name": m.name, "kind": "measure", **meta})
+    columns.append({"name": "Rows", "kind": "weight"})
     return {
-        "dataset": dataset,
-        "dataset_name": dataset_name,
-        "rows": schema.row_count,
-        "columns": schema.column_count,
-        "health": health,
-        "kpis": kpis,
-        "charts": charts,
-        "insights": insights,
-        "dataset_schema": {
-            "date_column": schema.date_column,
-            "measures": [{"name": m.name, "role": m.role} for m in schema.measures],
-            "dimensions": [{"name": d.name, "role": d.role} for d in schema.dimensions],
-        },
+        "mode": "summarised",
+        "n": len(summary),
+        "total_rows": total,
+        "sampled": False,
+        "weights": _num_list(summary["__rows"]),
+        "columns": columns,
+        "date": {"name": schema.date_column, "values": date_values} if date_values is not None else None,
+        "measures": measures,
+        "dimensions": dimensions,
+        "extras": [],
+        "profile": profile,
     }

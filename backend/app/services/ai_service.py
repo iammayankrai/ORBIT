@@ -5,21 +5,27 @@ provider is only ever asked to explain numbers already computed here — it
 never invents or recalculates them.
 
     AIService
-      -> DemoProvider   (default, free, deterministic)
-      -> GeminiProvider (when AI_MODE=live and GEMINI_API_KEY is set)
+      -> DemoProvider    (default, free, deterministic)
+      -> a live provider (when AI_MODE=live and AI_PROVIDER is configured;
+                          see services/providers)
+
+If the live provider cannot answer (timeout, quota, refusal), the template
+answers instead, so an outage never breaks Ask AI.
 """
 
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any, Callable
 
 import pandas as pd
 
-from app.config import settings
 from app.services import data_analysis_service as das
-from app.services.providers.base import AIProvider
-from app.services.providers.demo_provider import DemoProvider
+from app.services import providers
+from app.services.providers.base import AIProvider, ProviderError
+
+logger = logging.getLogger("orbit.ai")
 
 _INTENTS: list[tuple[str, re.Pattern]] = [
     ("decline_reason", re.compile(r"declin|drop|fell|fall|decreas|why.*(sale|revenue|profit)|worse|went down", re.I)),
@@ -53,16 +59,15 @@ def _dimension_hint(question: str) -> str | None:
 
 
 def _get_provider() -> AIProvider:
-    if settings.is_live_ai:
-        from app.services.providers.gemini_provider import GeminiProvider  # lazy: avoid requiring the SDK/key in demo mode
-
-        return GeminiProvider()
-    return DemoProvider()
+    live = providers.live()
+    if live is None:
+        return providers.create(providers.TEMPLATE)
+    provider, model = live
+    return providers.create(provider, model)
 
 
 def _primary_measure(schema: das.DatasetSchema) -> das.ColumnInfo | None:
-    by_role = {m.role: m for m in schema.measures}
-    return by_role.get("revenue") or by_role.get("profit") or by_role.get("quantity") or (schema.measures[0] if schema.measures else None)
+    return das.primary_measure(schema)
 
 
 def _first_dim(schema: das.DatasetSchema, *roles: str) -> das.ColumnInfo | None:
@@ -106,10 +111,12 @@ def _decline_reason(df: pd.DataFrame, schema: das.DatasetSchema, question: str) 
         "prior_value": _scaled(prior, unit),
         "current_value": _scaled(current, unit),
         "worst_mover": worst,
+        "current_label": bounds["current_label"],
+        "prior_label": bounds["prior_label"],
     }
     metrics = [
-        {"label": f"Prior period {primary.name}", "value": das.format_value(context["prior_value"], unit)},
-        {"label": f"Current period {primary.name}", "value": das.format_value(context["current_value"], unit)},
+        {"label": f"{primary.name}, {bounds['prior_label']}", "value": das.format_value(context["prior_value"], unit)},
+        {"label": f"{primary.name}, {bounds['current_label']}", "value": das.format_value(context["current_value"], unit)},
         {"label": "Change", "value": das.format_pct(change_pct, signed=True)},
     ]
     chart = None
@@ -122,8 +129,8 @@ def _decline_reason(df: pd.DataFrame, schema: das.DatasetSchema, question: str) 
             "currentKey": "current",
             "nameKey": "name",
             "changeKey": "change_pct",
-            "priorLabel": "Prior period",
-            "currentLabel": "Current period",
+            "priorLabel": bounds["prior_label"],
+            "currentLabel": bounds["current_label"],
         }
     recommendation = (
         f"Start with {worst['name']} — it's the steepest decliner at {das.format_pct(worst['change_pct'])}."
@@ -132,8 +139,8 @@ def _decline_reason(df: pd.DataFrame, schema: das.DatasetSchema, question: str) 
     )
     dims_used = ", ".join(d.name for d in (geo_dim, cat_dim) if d) or "the available categories"
     basis = (
-        f"Split your data's date range in half and compared {primary.name} in the most recent half "
-        f"against the prior half, broken down by {dims_used}."
+        f"Compared {primary.name} in {bounds['current_label']} with {bounds['prior_label']} - the same periods "
+        f"the dashboard compares by default - broken down by {dims_used}."
     )
 
     return {
@@ -232,7 +239,7 @@ def _investigate(df: pd.DataFrame, schema: das.DatasetSchema, question: str) -> 
         f"Look into {ranked[0]['name']} first — its change is the most statistically unusual in the dataset." if ranked else None
     )
     basis = (
-        f"Compared each {rank_dim.name}'s change between the two halves of your data's date range and flagged "
+        f"Compared each {rank_dim.name}'s change from {bounds['prior_label']} to {bounds['current_label']} and flagged "
         "the ones whose swing is statistically unusual versus the rest."
     )
 
@@ -288,15 +295,29 @@ _HANDLERS: dict[str, Callable[[pd.DataFrame, das.DatasetSchema, str], dict[str, 
 }
 
 
-def ask(df: pd.DataFrame, schema: das.DatasetSchema, question: str) -> dict[str, Any]:
+def build(df: pd.DataFrame, schema: das.DatasetSchema, question: str) -> dict[str, Any]:
+    """Everything about an answer that is computed rather than written: the
+    intent, the numbers (`context`), metrics, chart and basis. A provider
+    then only has to phrase `context` - which is also what lets the model
+    arena hand several models exactly the same facts."""
     intent = detect_intent(question)
     handler = _HANDLERS.get(intent)
     built = handler(df, schema, question) if handler else None
-    if built is None:
-        built = _fallback_context(df, schema)
+    return built if built is not None else _fallback_context(df, schema)
 
-    provider = _get_provider()
-    answer = provider.explain(intent=built["intent"], question=question, context=built["context"])
+
+def ask(df: pd.DataFrame, schema: das.DatasetSchema, question: str) -> dict[str, Any]:
+    return answer(build(df, schema, question), question)
+
+
+def answer(built: dict[str, Any], question: str) -> dict[str, Any]:
+    """Phrase `build()`'s result with the configured provider."""
+    request = {"intent": built["intent"], "question": question, "context": built["context"]}
+    try:
+        answer = _get_provider().explain(**request)
+    except ProviderError:
+        logger.warning("The live AI provider could not answer; using the template instead.", exc_info=True)
+        answer = providers.create(providers.TEMPLATE).explain(**request)
 
     return {
         "question": question,

@@ -12,6 +12,18 @@ services:
         value: 3.11.9
       - key: BRAND_NAME
         value: Orbit
+      # Turns the interactive API docs (/docs, /openapi.json) off.
+      - key: ENVIRONMENT
+        value: production
+      # Rate limits are per client address (see backend/app/utils/security.py).
+      # Render's edge sets True-Client-IP itself and ignores a forged one, and
+      # appends the real address as the last X-Forwarded-For entry - the
+      # fallback, hence 1 hop. The first X-Forwarded-For entry is whatever the
+      # caller sent and is never used.
+      - key: CLIENT_IP_HEADER
+        value: True-Client-IP
+      - key: TRUSTED_PROXY_HOPS
+        value: "1"
       - key: AI_MODE
         value: demo
       - key: AI_DAILY_LIMIT
@@ -20,9 +32,28 @@ services:
         value: "300"
       - key: AI_REQUEST_TIMEOUT_SECONDS
         value: "15"
+      # The free plan has 512 MB of RAM: one large spreadsheet at a time, and
+      # a modest cache of parsed uploads. Raise both on a bigger plan.
+      - key: MAX_CONCURRENT_ANALYSES
+        value: "1"
+      - key: DATASET_CACHE_MB
+        value: "120"
+      # Uploaded files kept on disk so a dataset id survives a restart. The
+      # free plan's disk is wiped on every deploy and spin-down, so there
+      # this only covers a process restart; for real durability attach a
+      # persistent disk (paid) and point DATASET_DIR at its mount path.
+      - key: DATASET_DISK_MB
+        value: "256"
       # Secrets / deployment-specific values — set these in the Render
       # dashboard after the first deploy, not here.
       - key: GEMINI_API_KEY
+        sync: false
+      # Model arena (optional): ARENA_MODELS plus a key per provider used.
+      - key: ARENA_MODELS
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: OPENAI_API_KEY
         sync: false
       - key: CORS_ALLOWED_ORIGINS
         sync: false
